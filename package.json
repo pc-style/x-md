@@ -48,7 +48,7 @@
     "@changesets/cli": "^3.0.3",
     "@posthog/rollup-plugin": "^1.6.4",
     "@types/node": "^26.6.6",
-    "@vercel/build-utils": "15.5.0",
+    "@vercel/build-utils": "15.6.0",
     "@vercel/node": "33.0.0",
     "ajv": "8.20.0",
     "blume": "^2.2.7",
