@@ -5,10 +5,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 
 interface Batch {
-  api_key: string
-  batch: { event: string; distinct_id: string; properties: Record<string, unknown> }[]
+  batch: { uuid: string; event: string; distinct_id: string; options: Record<string, unknown>; properties: Record<string, unknown> }[]
 }
-const sent: { url: string; body: Batch }[] = []
+const sent: { url: string; headers: Headers; body: Batch }[] = []
 
 function exchange() {
   const req = new IncomingMessage(new Socket()) as VercelRequest
@@ -27,8 +26,9 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_POSTHOG_HOST', '')
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     const body = typeof init.body === 'string' ? init.body : gunzipSync(Buffer.from(init.body as Uint8Array)).toString()
-    sent.push({ url: String(url), body: JSON.parse(body) })
-    return new Response('{"status":"Ok"}', { status: 200 })
+    const batch: Batch = JSON.parse(body)
+    sent.push({ url: String(url), headers: new Headers(init.headers), body: batch })
+    return Response.json({ results: Object.fromEntries(batch.batch.map(event => [event.uuid, { result: 'ok' }])) })
   }))
 })
 
@@ -41,14 +41,18 @@ test('flushes a rejected handler through the real SDK before rethrowing its orig
   error.stack = `${error.name}: ${error.message}\n    at fetchPost (https://upstream.invalid/handler.js?token=private-frame:1:12)`
   await expect(withErrorTracking(() => { throw error })(req, res)).rejects.toBe(error)
   expect(sent).toHaveLength(1)
-  expect(sent[0].url).toBe('https://eu.i.posthog.com/batch/')
-  expect(sent[0].body.api_key).toBe('phc_test')
+  expect(sent[0].url).toBe('https://eu.i.posthog.com/i/v1/analytics/events')
+  expect(sent[0].headers.get('authorization')).toBe('Bearer phc_test')
   expect(sent[0].body.batch).toHaveLength(1)
   const event = sent[0].body.batch[0]
-  expect(event).toMatchObject({ event: '$exception', distinct_id: 'server', properties: {
-    environment: 'production', $process_person_profile: false, $geoip_disable: true, $ip: null,
+  expect(event).toMatchObject({ event: '$exception', distinct_id: 'server', options: {
+    process_person_profile: false,
+  }, properties: {
+    environment: 'production', $geoip_disable: true,
     $exception_list: [{ type: 'TypeError', value: 'Failed https://upstream.invalid/posts' }],
   } })
+  // PostHog 6 removes null non-exception properties after before_send.
+  expect(event.properties).not.toHaveProperty('$ip')
   expect(JSON.stringify(sent)).not.toContain('private-')
 })
 
@@ -79,8 +83,8 @@ test('supports the Vercel Marketplace runtime variables', async () => {
   const { req, res } = exchange()
   const error = new Error('test failure')
   await expect(withErrorTracking(() => { throw error })(req, res)).rejects.toBe(error)
-  expect(sent[0].url).toBe('https://us.i.posthog.com/batch/')
-  expect(sent[0].body.api_key).toBe('phc_marketplace')
+  expect(sent[0].url).toBe('https://us.i.posthog.com/i/v1/analytics/events')
+  expect(sent[0].headers.get('authorization')).toBe('Bearer phc_marketplace')
 })
 
 test('does not initialize telemetry for a successful handler', async () => {

@@ -33,7 +33,7 @@ export function withErrorTracking<T>(handler: VercelHandler<T>): VercelHandler<T
               },
             })
           }
-          posthog.captureException(error, 'server')
+          posthog.captureException(error, { distinctId: 'server' })
           await Promise.race([
             posthog.flush(),
             new Promise<never>((_, reject) => {
