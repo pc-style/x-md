@@ -49,7 +49,7 @@
     "@posthog/rollup-plugin": "^1.6.4",
     "@types/node": "^26.6.11",
     "@vercel/build-utils": "15.6.0",
-    "@vercel/node": "30.0.0",
+    "@vercel/node": "33.0.0",
     "ajv": "8.20.0",
     "blume": "^2.2.7",
     "shiki": "^4.6.0",
