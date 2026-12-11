@@ -63,7 +63,7 @@
     }
   },
   "devDependencies": {
-    "effect": "^4.1.6",
+    "effect": "^4.2.1",
     "typescript": "~7.0.2"
   }
 }
