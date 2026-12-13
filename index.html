@@ -30,7 +30,7 @@
           if (!saved && legacy) localStorage.setItem('blume-theme', (saved = legacy))
           localStorage.removeItem('x-md-theme')
         } catch {}
-        const dark = saved === 'dark'
+        const dark = saved !== 'light'
         const root = document.documentElement
         if (matchMedia('(prefers-reduced-motion: no-preference)').matches) root.dataset.motion = ''
         root.dataset.theme = dark ? 'dark' : 'light'
