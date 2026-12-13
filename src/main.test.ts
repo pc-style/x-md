@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 const state = vi.hoisted(() => {
   let release!: () => void
   const motionReady = new Promise<void>(resolve => { release = resolve })
-  return { motionReady, release, setupMotion: vi.fn(), capture: vi.fn(), setupMenu: vi.fn() }
+  return { motionReady, release, setupMotion: vi.fn(), capture: vi.fn(), setupTheme: vi.fn() }
 })
 vi.mock('./motion', async () => {
   await state.motionReady
@@ -11,11 +11,11 @@ vi.mock('./motion', async () => {
 })
 vi.mock('./posthog', () => ({ captureLandingEvent: state.capture }))
 vi.mock('@vercel/analytics', () => ({ inject: vi.fn() }))
-vi.mock('./chrome-setup', () => ({ setupMobileMenu: state.setupMenu, setupTheme: vi.fn(), setupLinkPrefetch: vi.fn() }))
+vi.mock('./chrome-setup', () => ({ setupTheme: state.setupTheme, setupLinkPrefetch: vi.fn() }))
 
 afterEach(() => vi.unstubAllGlobals())
 
-test('conversion and menu controls work before optional motion finishes loading', async () => {
+test('conversion and theme controls work before optional motion finishes loading', async () => {
   const listeners = new Map<string, (event: Event) => void>()
   const form = { addEventListener: (name: string, listener: (event: Event) => void) => listeners.set(name, listener) }
   const input = { value: 'https://x.com/ada/status/123' }
@@ -31,7 +31,7 @@ test('conversion and menu controls work before optional motion finishes loading'
   try {
     await import('./main')
     expect(state.setupMotion).not.toHaveBeenCalled()
-    expect(state.setupMenu).toHaveBeenCalledWith(app)
+    expect(state.setupTheme).toHaveBeenCalledWith(app)
     const submit = new Event('submit', { cancelable: true })
     listeners.get('submit')!(submit)
     expect(submit.defaultPrevented).toBe(true)

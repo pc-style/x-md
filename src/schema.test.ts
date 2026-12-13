@@ -134,7 +134,7 @@ describe('homepage JSON-LD', () => {
   })
 
   test('shows mdfromx.com in the styled terminal comparison', () => {
-    expect(landingHtml()).toContain('$ curl mdfromx.com/trq212/status/2052809885763747935')
+    expect(landing.replace(/<[^>]+>/g, '')).toContain('$ curl mdfromx.com/trq212/status/2052809885763747935')
   })
 
   test('every @id reference resolves inside the graph', () => {

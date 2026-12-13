@@ -32,6 +32,16 @@ const GITHUB_MARK = `<svg width="16" height="16" viewBox="0 0 24 24" fill="curre
 
 const STAR = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>`
 
+const themeToggle = `<button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to dark mode" title="Switch color theme">
+  <svg class="theme-icon theme-icon-moon" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path d="M16.3 12.9A7 7 0 0 1 7.1 3.7 7 7 0 1 0 16.3 12.9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <svg class="theme-icon theme-icon-sun" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <circle cx="10" cy="10" r="3.25" stroke="currentColor" stroke-width="1.5"/>
+    <path d="M10 1.75v1.5M10 16.75v1.5M18.25 10h-1.5M3.25 10h-1.5M15.83 4.17l-1.06 1.06M5.23 14.77l-1.06 1.06M15.83 15.83l-1.06-1.06M5.23 5.23 4.17 4.17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  </svg>
+</button>`
+
 export function headerHtml(options: { page: PageKind } & ChromeData) {
   const items = NAV_ITEMS.map((item) => {
     const current = options.page === 'docs' && item.href === '/docs'
@@ -41,6 +51,19 @@ export function headerHtml(options: { page: PageKind } & ChromeData) {
   // The count is read at build time and never guessed: without it the link is
   // the plain GitHub link.
   const stars = typeof options.stars === 'number' ? formatStars(options.stars) : null
+  if (options.page === 'landing') {
+    return `<header class="flight-header">
+      <a href="/" class="flight-logo">x<span>.</span>md</a>
+      <nav aria-label="Primary">
+        <a href="#agents">For agents</a>
+        <a href="/docs">Docs</a>
+        <a href="${REPO_URL}" target="_blank" rel="noreferrer"${stars ? ` aria-label="GitHub, ${stars} stars"` : ''}>GitHub
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M2 12 12 2M3 2h9v9" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+        </a>
+      </nav>
+    </header>`
+  }
+
   const github = stars
     ? `<a href="${REPO_URL}" target="_blank" rel="noreferrer" class="nav-link nav-github hidden h-9 px-3 sm:flex" aria-label="GitHub, ${stars} stars">${GITHUB_MARK}<span class="nav-stars">${STAR}${stars}</span></a>`
     : `<a href="${REPO_URL}" target="_blank" rel="noreferrer" class="nav-link nav-github hidden h-9 px-3 sm:flex">${GITHUB_MARK}GitHub</a>`
@@ -50,15 +73,8 @@ export function headerHtml(options: { page: PageKind } & ChromeData) {
     `<a href="${REPO_URL}">GitHub${stars ? ` · ${stars} stars` : ''}</a>`,
   ].join('\n      ')
 
-  const cta =
-    options.page === 'landing'
-      ? `<a href="#convert" class="btn-primary h-9 px-4 text-[13.5px]">Convert</a>`
-      : `<a href="/#convert" class="btn-primary h-9 px-4 text-[13.5px]">Convert</a>`
-
-  // On the landing page the header starts transparent over the dark hero; see
-  // `.site-header` in style.css and the scroll flag in index.html.
   return `
-  <header class="site-header"${options.page === 'landing' ? ' data-over="night"' : ''}>
+  <header class="site-header">
     <nav aria-label="Primary" class="site-header-inner">
       <a href="/" class="text-wordmark font-wordmark tracking-wordmark text-ink">x.md</a>
       <div class="hidden items-center gap-1 md:flex">
@@ -66,16 +82,8 @@ export function headerHtml(options: { page: PageKind } & ChromeData) {
       </div>
       <div class="flex items-center gap-2">
         ${github}
-        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to dark mode" title="Switch color theme">
-          <svg class="theme-icon theme-icon-moon" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M16.3 12.9A7 7 0 0 1 7.1 3.7 7 7 0 1 0 16.3 12.9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <svg class="theme-icon theme-icon-sun" width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="3.25" stroke="currentColor" stroke-width="1.5"/>
-            <path d="M10 1.75v1.5M10 16.75v1.5M18.25 10h-1.5M3.25 10h-1.5M15.83 4.17l-1.06 1.06M5.23 14.77l-1.06 1.06M15.83 15.83l-1.06-1.06M5.23 5.23 4.17 4.17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-          </svg>
-        </button>
-        ${cta}
+        ${themeToggle}
+        <a href="/#convert" class="btn-primary h-9 px-4 text-[13.5px]">Convert</a>
         <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
@@ -159,6 +167,7 @@ export function footerHtml(page?: PageKind) {
       </div>
       <div class="flex flex-col-reverse items-start gap-5 border-t border-line pt-6 sm:flex-row sm:items-center sm:justify-between">
         <p class="text-[13.5px] text-ink-4">Open source, MIT. Not affiliated with X Corp.</p>
+        ${page === 'landing' ? themeToggle : ''}
         <a
           href="https://www.producthunt.com/products/x-md/reviews/new?utm_source=badge-product_review&amp;utm_medium=badge&amp;utm_source=badge-x-md"
           target="_blank"
