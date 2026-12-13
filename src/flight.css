@@ -808,6 +808,7 @@ html[data-theme='dark'] .flight,
   color: var(--mc-soft);
 }
 .mc code {
+  color: inherit;
   font-family: var(--font-mono);
   font-size: 0.84em;
   padding: 2px 6px;
