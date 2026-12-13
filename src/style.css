@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @import "./tokens.css";
+@import "./flight.css";
 
 /* Satoshi, self-hosted and subset to the range this site can render
    (`bun run fonts:build`). The faces are the unsubsetted files Fontshare serves
@@ -30,14 +31,6 @@
   font-weight: 900;
   font-style: normal;
   font-display: swap;
-}
-
-/* How far the hero card's scan line has travelled, 0 to 1. Registered so the
-   load animation and the pointer can move it smoothly. */
-@property --scan {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 1;
 }
 
 @layer base {
@@ -118,8 +111,7 @@
   .x-root a:focus-visible,
   .x-root button:focus-visible,
   .x-root input:focus-visible,
-  .x-root summary:focus-visible,
-  .x-root .cmd-row code:focus-visible {
+  .x-root summary:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
     border-radius: 10px;
@@ -140,8 +132,6 @@
     @apply sticky top-0 z-50 w-full;
   }
 
-  /* The bar's background and border live on a layer of their own so arriving
-     at or leaving the top of the landing page is an opacity fade. */
   .site-header::before {
     @apply pointer-events-none absolute inset-0 -z-10 border-b border-line;
     content: "";
@@ -153,23 +143,6 @@
 
   html[data-theme="dark"] .site-header::before {
     background-color: rgb(8 11 9 / 0.8);
-  }
-
-  /* Over the landing hero, at the top: no bar, and the night tokens
-     (tokens.css), so the light theme reads on the dark band too. */
-  html[data-top] .site-header[data-over="night"]::before {
-    opacity: 0;
-  }
-
-  /* An open menu at the top pushes the hero down, so the bar is over the page
-     itself: give it the menu's night background. */
-  html[data-top] .site-header[data-over="night"]:has(.mobile-menu[data-open])::before {
-    opacity: 1;
-    background-color: rgb(8 11 9 / 0.97);
-  }
-
-  html[data-top] .site-header[data-over="night"] .mobile-menu {
-    background-color: rgb(8 11 9 / 0.97);
   }
 
   /* Shared chrome box; see the chrome tokens in tokens.css. */
@@ -260,16 +233,6 @@
 
   /* ---------- Type ---------- */
 
-  /* Satoshi 900, eased from -0.04em now that the headline is smaller. */
-  .hero-h {
-    letter-spacing: -0.035em;
-  }
-
-  /* Quiet proof under the converter. */
-  .proof-line {
-    @apply mt-5 pl-1 text-[13.5px] text-ink-3;
-  }
-
   /* One vertical rhythm for the content sections. */
   .section-pad {
     @apply px-6 py-20 sm:px-8 md:py-24;
@@ -319,21 +282,17 @@
       0 10px 28px rgb(20 108 67 / 0.28);
   }
 
-  /* On dark ground the primary action is the brand green with dark text (7.5:1),
-     the same green as the Orbit arc. */
   html[data-theme="dark"] .btn-primary,
-  .night .btn-primary,
-  html[data-top] [data-over="night"] .btn-primary {
-    color: #0d1b13;
+  .night .btn-primary {
+    color: var(--color-surface);
   }
 
   html[data-theme="dark"] .btn-primary:hover,
-  .night .btn-primary:hover,
-  html[data-top] [data-over="night"] .btn-primary:hover {
+  .night .btn-primary:hover {
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.3),
-      0 0 0 4px rgb(79 178 125 / 0.12),
-      0 12px 32px rgb(79 178 125 / 0.28);
+      0 0 0 4px var(--color-accent-soft),
+      0 12px 32px color-mix(in srgb, var(--color-accent) 28%, transparent);
   }
 
   .btn-primary:active {
@@ -378,7 +337,7 @@
   }
 
   .t-key {
-    color: #7fd7a8;
+    color: var(--code-key, #7fd7a8);
   }
 
   .t-bad {
@@ -418,43 +377,6 @@
     @apply border-t border-t-line;
   }
 
-  /* ---------- Convert form ---------- */
-
-  /* One pill holding the URL and the action; the shell carries the focus ring. */
-  .convert-shell {
-    @apply flex flex-col gap-2 rounded-2xl border border-line bg-raised p-2 sm:flex-row sm:items-center sm:rounded-full sm:p-1.5;
-  }
-
-  /* gradients.sh's Border Beam (`main.ts`) runs a dithered light round the
-     shell's border; its canvas sits under the field and the button. */
-  [data-beam] {
-    @apply relative isolate;
-  }
-
-  .beam-canvas {
-    @apply pointer-events-none absolute -z-10;
-  }
-
-  .convert-shell:focus-within {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 3px var(--color-accent-soft);
-  }
-
-  /* A URL wider than the field ends in an ellipsis rather than a cut glyph;
-     focusing the field scrolls it as usual. */
-  .convert-input {
-    @apply h-12 min-w-0 flex-1 rounded-xl border-0 bg-transparent px-4 font-mono text-[13.5px] text-ink outline-none sm:pl-5;
-    text-overflow: ellipsis;
-  }
-
-  .x-root .convert-input:focus-visible {
-    outline: none;
-  }
-
-  .convert-input::placeholder {
-    @apply text-ink-4;
-  }
-
   /* ---------- Night bands (always dark, both themes) ---------- */
 
   .night {
@@ -463,88 +385,9 @@
     color-scheme: dark;
   }
 
-  /* `--band-pad` is the space under the band's copy; the arc's crest lands
-     `--crest-gap` below the last line of it at every width. */
   .sky-band {
     @apply relative isolate overflow-hidden;
     --band-pad: clamp(12rem, 22vw, 19rem);
-    --crest-gap: 6rem;
-  }
-
-  /* The arc's crest sits halfway down the gradient, and the arc's curve scales
-     with the box, so a box narrower than the page (and partly below the band
-     when that puts the crest in place) gives a rounder, calmer horizon centred
-     under the copy. The sides fade out where the ring leaves the box. */
-  .orbit-sky {
-    @apply pointer-events-none absolute inset-x-0 mx-auto -z-20;
-    --sky-height: min(640px, max(70vw, 340px));
-    width: min(100%, 1100px);
-    height: var(--sky-height);
-    bottom: calc(var(--band-pad) - var(--crest-gap) - var(--sky-height) / 2);
-    mask-image: linear-gradient(to right, transparent, #000 20%, #000 80%, transparent);
-  }
-
-  @media (max-width: 639px) {
-    .orbit-sky {
-      mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-    }
-  }
-
-  /* In the hero the arc is lit over aurora (AURORA in gradients.ts), so once
-     the aurora is live the arc adds its light to the sky behind it instead of
-     covering it with its own dark. Only then: blending the band costs the
-     throttled trace bench, which never runs the live canvases, about 450 ms
-     of first paint. */
-  .sky-band-hero:has(.aurora-sky > [data-painted]) .orbit-sky {
-    mix-blend-mode: screen;
-  }
-
-  /* The aurora fills the band. Its curtains hang from hems a little above the
-     arc's crest and fade upward; the top fades into the header, and the glow
-     under the hems fades out before the crest, so the planet's night side
-     stays dark. A pocket of the mask dims it behind the copy, where the hems
-     and the back curtain's edge would otherwise run under the paragraph and
-     the proof line. It has no CSS stand-in: the arc's carries the band
-     without it, and a full-band masked stand-in (with a fade-in) cost the
-     throttled trace bench about 400 ms of first paint. */
-  .aurora-sky {
-    @apply pointer-events-none absolute inset-0 -z-30;
-    --copy-pocket: radial-gradient(42% 46% at 30% 44%, rgb(0 0 0 / 0.2) 62%, #000);
-    mask-image:
-      linear-gradient(to bottom, transparent, #000 30%, #000 60%, transparent 80%),
-      var(--copy-pocket);
-    mask-composite: intersect;
-  }
-
-  /* One column: the copy runs the width of the band, above the card. */
-  @media (max-width: 1023px) {
-    .aurora-sky {
-      --copy-pocket: radial-gradient(100% 40% at 50% 32%, rgb(0 0 0 / 0.2) 62%, #000);
-    }
-  }
-
-  /* The quiet proof line sits where the curtains are brightest. */
-  .sky-band-hero .proof-line {
-    @apply text-ink-2;
-    text-shadow:
-      0 0 0.5em var(--color-surface),
-      0 0 1.2em var(--color-surface);
-  }
-
-  /* The hero runs up under the sticky header, which is transparent over it at
-     the top of the page. */
-  .sky-band-hero {
-    margin-top: calc(-1 * var(--spacing-chrome-height));
-    padding-top: var(--spacing-chrome-height);
-  }
-
-  /* The band fades into the page below the crest instead of cutting the
-     planet off; the rim itself stays clear of the fade at every width. */
-  .sky-band::after {
-    @apply pointer-events-none absolute inset-x-0 bottom-0 -z-10;
-    height: calc(var(--band-pad) - var(--crest-gap));
-    content: "";
-    background: linear-gradient(to bottom, transparent, var(--color-surface));
   }
 
   /* Every live gradient (`gradient-canvas.ts`) sits over what already paints
@@ -559,61 +402,15 @@
     opacity: 1;
   }
 
-  /* The statement sits over an eclipse (ECLIPSE in gradients.ts): a dark disc
-     rising from the bottom of the band with its corona round it. The disc's
-     top lands about halfway down the box, so the band leaves room under the
-     copy for it; each line keeps a soft halo of the band's dark against the
-     corona's haze. */
-  .eclipse-band {
-    @apply relative isolate overflow-hidden;
-  }
-
-  .eclipse-band > .section-pad {
-    padding-bottom: clamp(19rem, 30vw, 27rem);
-  }
-
-  .eclipse-sky {
-    @apply pointer-events-none absolute inset-0 -z-10;
-    mask-image: linear-gradient(to bottom, transparent, #000 22%, #000 88%, transparent);
-  }
-
-  /* On a phone the statement is a tall column, so the eclipse gets its own
-     box under it instead of sharing the band's height. */
-  @media (max-width: 639px) {
-    .eclipse-band > .section-pad {
-      padding-bottom: 17rem;
-    }
-
-    .eclipse-sky {
-      top: auto;
-      height: 24rem;
-      mask-image: linear-gradient(to bottom, transparent, #000 30%, #000 88%, transparent);
-    }
-  }
-
-  .eclipse-band [data-scrub-text] {
-    text-shadow:
-      0 0 0.6em var(--color-surface),
-      0 0 1.6em var(--color-surface);
-  }
-
-  /* The closing band ends on the product's name at full size, at dawn (DAWN
-     in gradients.ts): the light rises behind the name from below the band.
-     With motion, "mdfrom" is typed in front of the host as the band arrives
-     and the light comes up with it (`motion.ts`). */
-  .sky-band-closing {
-    --crest-gap: 1.5rem;
-  }
-
   .dawn-sky {
     @apply pointer-events-none absolute inset-x-0 bottom-0 -z-20;
     top: 32%;
     mask-image: linear-gradient(to bottom, transparent, #000 30%);
   }
 
-  /* The dawn burns brightest at the foot of the band, so the fade into the
-     footer is shorter than the hero's and eased, not a dark bar. */
   .sky-band-closing::after {
+    @apply pointer-events-none absolute inset-x-0 bottom-0 -z-10;
+    content: "";
     height: 11rem;
     background: linear-gradient(
       to bottom,
@@ -633,37 +430,6 @@
 
   .host-mark-prefix {
     @apply relative isolate flex;
-  }
-
-  /* Live chrome inside the headline's "markdown" (MARK_FILL in gradients.ts),
-     masked to the word's letters the same way as the closing name below. */
-  .chrome-word {
-    @apply relative isolate inline-block;
-  }
-
-  .chrome-word > span {
-    background-image: linear-gradient(
-      to bottom,
-      color-mix(in oklab, var(--color-accent) 35%, #fff) 20%,
-      color-mix(in oklab, var(--color-accent) 80%, #fff) 85%
-    );
-    background-clip: text;
-    color: transparent;
-  }
-
-  .chrome-word-fill {
-    @apply z-10;
-  }
-
-  @supports (mask-clip: text) or (-webkit-mask-clip: text) {
-    .chrome-word {
-      padding-block: 0.12em;
-      margin-block: -0.12em;
-      -webkit-mask-image: linear-gradient(#000 0 0);
-      mask-image: linear-gradient(#000 0 0);
-      -webkit-mask-clip: text;
-      mask-clip: text;
-    }
   }
 
   /* Live chrome inside "mdfrom" (NAME_FILL in gradients.ts): the prefix is
@@ -756,630 +522,12 @@
     }
   }
 
-  /* ---------- Hero ---------- */
-
-  .float-card {
-    @apply overflow-hidden rounded-2xl border border-line;
-    background-color: var(--color-code);
-  }
-
-  .float-card-bar {
-    @apply flex items-center justify-between gap-3 px-5 py-3 font-mono text-[11.5px];
-    color: var(--color-code-dim);
-    border-bottom: 1px solid rgb(255 255 255 / 0.08);
-  }
-
-  .float-card pre {
-    @apply m-0 overflow-x-auto px-5 py-5 font-mono text-[12.5px] leading-[1.75] whitespace-pre;
-    color: var(--color-code-ink);
-  }
-
-  @media (max-width: 639px) {
-    .float-card pre {
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-  }
-
-  /* The card's address: "mdfrom" in front of "x.com/…", which is the whole
-     product. Flex items rather than inline text so the parts can move, and a
-     fade instead of an ellipsis at the clipped end. */
-  .card-url {
-    @apply flex min-w-0 flex-1 overflow-hidden whitespace-nowrap;
-    mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
-  }
-
-  .card-url > span {
-    flex: none;
-  }
-
-  /* `max-width` rather than display, so the host can lose and regain the
-     prefix smoothly when the pointer moves the scan line (`pointer.ts`). */
-  .card-url-prefix {
-    max-width: 6ch;
-    overflow: hidden;
-    color: #7fd7a8;
-    transition:
-      max-width 320ms cubic-bezier(0.2, 0, 0, 1),
-      opacity 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .hero-demo[data-html] .card-url-prefix {
-    max-width: 0;
-    opacity: 0;
-  }
-
-  /* Both tags share one cell; only `text/markdown` shows at rest. */
-  .card-tag {
-    @apply grid shrink-0;
-  }
-
-  .card-tag > * {
-    grid-area: 1 / 1;
-    justify-self: end;
-  }
-
-  .card-tag > * {
-    transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .card-tag-from,
-  .hero-demo[data-html] .card-tag-to {
-    opacity: 0;
-  }
-
-  .hero-demo[data-html] .card-tag-from {
-    opacity: 1;
-  }
-
-  /* The post as x.com shows it and the Markdown share one cell. A 2rem band
-     at the scan front crossfades them: Markdown above it, the post below.
-     At rest (`--scan: 1`) only the Markdown is visible. */
-  /* `--scan` is declared here too: a browser without `@property` has no
-     initial value, and an undefined `--scan` would void both masks and leave
-     the two views overlapping. There the load scan is a single step. */
-  .card-body {
-    @apply relative grid overflow-hidden;
-    --scan: 1;
-    --scan-front: calc(var(--scan) * (100% + 2rem));
-    transition: --scan 650ms cubic-bezier(0.65, 0, 0.35, 1);
-  }
-
-  .hero-demo[data-scrub] .card-body {
-    transition-duration: 90ms;
-    transition-timing-function: linear;
-  }
-
-  .card-body > * {
-    grid-area: 1 / 1;
-  }
-
-  .card-body > pre {
-    mask-image: linear-gradient(to bottom, #000 calc(var(--scan-front) - 2rem), transparent var(--scan-front));
-  }
-
-  .post-view {
-    @apply pointer-events-none flex flex-col gap-3.5 px-5 py-5 font-sans text-[14px] select-none;
-    color: #e7e9ea;
-    mask-image: linear-gradient(to bottom, transparent calc(var(--scan-front) - 2rem), #000 var(--scan-front));
-  }
-
-  .post-head {
-    @apply flex min-w-0 items-center gap-2 leading-none whitespace-nowrap;
-  }
-
-  .post-avatar {
-    @apply grid h-9 w-9 shrink-0 place-items-center rounded-full text-[15px] font-bold;
-    color: #fff4ec;
-    background: linear-gradient(140deg, #d97757, #8f3d22);
-  }
-
-  .post-name {
-    @apply font-bold;
-  }
-
-  .post-meta {
-    @apply truncate;
-    color: #71767b;
-  }
-
-  .post-article {
-    @apply overflow-hidden rounded-2xl;
-    box-shadow: inset 0 0 0 1px #2f3336;
-  }
-
-  /* The article's cover, drawn: warm paper, a kicker, a two-line title, and
-     two pages fanned on the right. */
-  .post-cover {
-    @apply relative h-[5.25rem] overflow-hidden;
-    background: #e3dacb;
-  }
-
-  .post-cover > span {
-    @apply absolute block;
-  }
-
-  .post-cover-kicker {
-    top: 26%;
-    left: 7%;
-    width: 15%;
-    height: 3px;
-    background: #d97757;
-  }
-
-  .post-cover-line {
-    top: 40%;
-    left: 7%;
-    width: 36%;
-    height: 9px;
-    border-radius: 2px;
-    background: #1f1d1a;
-  }
-
-  .post-cover-line-short {
-    top: 56%;
-    width: 22%;
-  }
-
-  .post-cover-page {
-    top: 16%;
-    right: 24%;
-    width: 21%;
-    height: 110%;
-    border-radius: 6px;
-    background:
-      repeating-linear-gradient(to bottom, transparent 0 14px, #e8e1d6 14px 18px) 12% 22% / 76% 70% no-repeat,
-      #fbf9f5;
-    box-shadow: inset 0 0 0 1px #2b2824;
-    transform: rotate(-7deg);
-  }
-
-  .post-cover-page + .post-cover-page {
-    top: 10%;
-    right: 7%;
-    box-shadow: inset 0 0 0 1.5px #d97757;
-    transform: rotate(4deg);
-  }
-
-  .post-title {
-    @apply px-3.5 py-3 leading-snug font-bold;
-  }
-
-  .post-actions {
-    @apply flex justify-between pr-4 text-[12.5px] leading-none;
-    color: #71767b;
-  }
-
-  .post-actions > span {
-    @apply inline-flex items-center gap-1.5;
-  }
-
-  /* The scan line sits mid-band, and only shows while it is travelling. */
-  .card-scan {
-    @apply pointer-events-none absolute inset-x-0 h-px self-start;
-    top: calc(var(--scan-front) - 1rem);
-    opacity: clamp(0, min(var(--scan), 1 - var(--scan)) * 40, 1);
-    background: linear-gradient(90deg, transparent, #7fd7a8 18%, #e6ffe9 50%, #7fd7a8 82%, transparent);
-    box-shadow:
-      0 0 6px rgb(230 255 233 / 0.8),
-      0 0 22px 2px rgb(127 215 168 / 0.65);
-  }
-
-  .card-scan::before {
-    @apply absolute inset-x-0 bottom-0 h-16;
-    content: "";
-    background: linear-gradient(to top, rgb(127 215 168 / 0.13), transparent);
-  }
-
-  /* ---------- Streamed code panes ---------- */
-
-  /* Each line is a box of its own (`streamLines` in landing.ts) so it can
-     fade and lift; the newlines between them keep the text intact. */
-  .stream .ln {
-    display: inline-block;
-    max-width: 100%;
-  }
-
-  @keyframes line-in {
-    from {
-      opacity: 0;
-      transform: translateY(0.4em);
-    }
-  }
-
-  @keyframes line-land {
-    from {
-      opacity: 0;
-      transform: translateY(-0.6em) scale(1.06);
-    }
-  }
-
-  @keyframes url-shift {
-    from {
-      transform: translateX(-6ch);
-    }
-  }
-
-  @keyframes fade-in {
-    from {
-      opacity: 0;
-    }
-  }
-
-  /* No end keyframe: the tag fades to its resting opacity, which the pointer
-     can change later. */
-  @keyframes tag-out {
-    from {
-      opacity: 1;
-    }
-  }
-
-  @keyframes scan-down {
-    from {
-      --scan: 0;
-    }
-  }
-
-  @keyframes rain-fall {
-    from {
-      transform: translateY(8%);
-    }
-    to {
-      transform: translateY(-62%);
-    }
-  }
-
   @keyframes fade-away {
     to {
       opacity: 0;
       visibility: hidden;
     }
   }
-
-  @keyframes tag-in {
-    from {
-      opacity: 0;
-      transform: translateY(0.5em);
-    }
-  }
-
-  @keyframes sky-rise {
-    from {
-      opacity: 0;
-      transform: translateY(7%);
-    }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    /* `motion.ts` arms panes that are still below the fold and plays them on
-       arrival; panes already on screen are never hidden. */
-    .stream[data-stream="armed"] .ln {
-      opacity: 0;
-    }
-
-    .stream[data-stream="play"] .ln {
-      animation: line-in 240ms cubic-bezier(0.2, 0, 0, 1) both;
-      animation-delay: calc(var(--start, 0ms) + var(--i) * var(--stagger, 60ms));
-    }
-
-    .stream[data-stream="play"] .ln:has(.t-bad) {
-      animation: line-land 380ms cubic-bezier(0.2, 0.9, 0.3, 1.15) calc(var(--start, 0ms) + 720ms) both;
-    }
-
-    /* The hero card converts once, on the first paint: the post as x.com
-       shows it, then "mdfrom" arrives in front of the host, the tag flips, and
-       the scan line passes down the card leaving Markdown behind it, done by
-       about 1.7 s. Without `data-motion` it simply shows the result. */
-    html[data-motion] .hero-demo .card-url-rest {
-      animation: url-shift 320ms cubic-bezier(0.2, 0, 0, 1) 380ms both;
-    }
-
-    html[data-motion] .hero-demo .card-url-prefix {
-      animation: fade-in 240ms ease-out 500ms both;
-    }
-
-    html[data-motion] .hero-demo .card-tag-from {
-      animation: tag-out 180ms ease-in 560ms both;
-    }
-
-    html[data-motion] .hero-demo .card-tag-to {
-      animation: tag-in 220ms cubic-bezier(0.2, 0, 0, 1) 660ms both;
-    }
-
-    /* `backwards`: once it ends, the line belongs to `--scan` again. */
-    html[data-motion] .hero-demo .card-body {
-      animation: scan-down 1050ms cubic-bezier(0.55, 0, 0.3, 1) 660ms backwards;
-    }
-
-    /* The hero horizon rises with the first paint, so the CSS arc and the live
-       canvas that later fades in over it read as one arrival. */
-    html[data-motion] .sky-band-hero .orbit-sky {
-      animation: sky-rise 1000ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
-    }
-  }
-
-  /* ---------- Bento ---------- */
-
-  .bento {
-    @apply grid grid-flow-dense gap-4;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-
-  .bento-card {
-    @apply relative overflow-hidden rounded-2xl border border-line bg-raised p-7;
-  }
-
-  .bento-a,
-  .bento-b {
-    grid-column: span 6;
-  }
-
-  .bento-c,
-  .bento-d {
-    grid-column: span 6;
-  }
-
-  @media (min-width: 1024px) {
-    .bento-a,
-    .bento-b {
-      grid-column: span 3;
-      grid-row: span 2;
-    }
-
-    .bento-c,
-    .bento-d {
-      grid-column: span 3;
-    }
-  }
-
-  .bento-dark {
-    background-color: var(--color-code);
-    border-color: var(--color-hair);
-  }
-
-  .bento-tint {
-    background:
-      linear-gradient(155deg, rgb(20 108 67 / 0.09), transparent 60%),
-      var(--color-raised);
-  }
-
-  .pane-tag {
-    @apply rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-medium;
-  }
-
-  .pane-tag-bad {
-    color: #ff8d7f;
-    background: rgb(255 141 127 / 0.12);
-  }
-
-  .pane-tag-good {
-    color: #7fd7a8;
-    background: rgb(127 215 168 / 0.12);
-  }
-
-  /* The x.com pane's scroll-by of markup before "JavaScript is not
-     available." lands (`motion.ts`). Decorative, and only ever added while
-     motion is allowed. */
-  .markup-rain {
-    @apply pointer-events-none absolute overflow-hidden font-mono text-[10.5px] leading-[1.6] break-all whitespace-pre-wrap;
-    inset: 4.5rem 1.75rem 1.75rem;
-    color: var(--color-code-dim);
-    mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 78%, transparent);
-    animation: fade-away 260ms ease-in 820ms both;
-  }
-
-  .markup-rain > span {
-    @apply block;
-    animation: rain-fall 1080ms cubic-bezier(0.45, 0, 0.7, 1) both;
-  }
-
-  /* ---------- Pointer light on cards ---------- */
-
-  /* gradients.sh's Spotlight Grid (`pointer.ts`, mouse and trackpad only):
-     one dithered light under each `[data-spotlight]` grid, drawn into every
-     card's own canvas, and a ring that catches the card's border near it. */
-  .spot {
-    @apply relative isolate;
-  }
-
-  .spot-light {
-    @apply pointer-events-none absolute inset-0 -z-10 overflow-hidden;
-    border-radius: inherit;
-  }
-
-  .spot-light canvas {
-    @apply block opacity-80;
-  }
-
-  .spot-ring {
-    @apply pointer-events-none absolute inset-0 opacity-0;
-    border-radius: inherit;
-    padding: 1px;
-    background: radial-gradient(
-      220px circle at var(--spot-x, -999px) var(--spot-y, -999px),
-      color-mix(in oklab, var(--color-accent) 90%, transparent),
-      transparent 70%
-    );
-    mask:
-      linear-gradient(#000 0 0) content-box exclude,
-      linear-gradient(#000 0 0);
-  }
-
-  /* ---------- Copy command ---------- */
-
-  .cmd-row {
-    @apply flex items-stretch gap-2 rounded-xl bg-surface p-1.5;
-    box-shadow: inset 0 0 0 1px var(--color-line);
-  }
-
-  /* The command wraps between its words (each one is kept whole in
-     `landing.ts`) in a narrow card instead of scrolling out of sight under
-     Copy, which copies `data-copy`, not the rendered text. */
-  .cmd-row code {
-    @apply block min-w-0 flex-1 self-center overflow-x-auto rounded-lg px-3.5 py-2.5 font-mono text-[12.5px] text-ink;
-  }
-
-  /* A fixed 40px hit area, centred, so it stays a button when the command
-     wraps instead of stretching into a slab beside it. */
-  .copy-btn {
-    @apply h-10 shrink-0 cursor-pointer self-center rounded-lg border-0 bg-ink px-4 font-mono text-[12px] font-medium text-surface;
-  }
-
-  .copy-btn:hover {
-    background-color: #000000;
-  }
-
-  .copy-btn[data-copied] {
-    background-color: var(--color-accent);
-    color: #ffffff;
-  }
-
-  /* ---------- What comes through (tabs) ---------- */
-
-  /* Underline tabs. The selected one is lit from its line by gradients.sh's
-     Glow Tabs light (`tabs.ts`), which slides between them; the row scrolls
-     sideways on narrow screens rather than wrapping. */
-  .tablist {
-    @apply relative flex items-end gap-1 overflow-x-auto overflow-y-hidden border-b border-line;
-    scrollbar-width: none;
-  }
-
-  /* Below sm the last tabs sit off-screen. The row runs out to the screen
-     edge (through the section's px-6 gutter) so the next tab shows dimmed
-     under a fade that says "more this way". The end padding (a little wider
-     than the fade) lets the last tab and its focus ring clear it once
-     scrolled; the scroll padding does the same for a keyboard-focused tab,
-     which `tabs.ts` scrolls into view. */
-  @media (width < 40rem) {
-    .tablist {
-      margin-inline-end: calc(var(--spacing) * -6);
-      padding-inline-end: 3rem;
-      scroll-padding-inline: 3rem;
-      mask-image: linear-gradient(to right, black calc(100% - 2.5rem), transparent);
-    }
-  }
-
-  .tab {
-    @apply relative z-10 inline-flex h-11 shrink-0 cursor-pointer items-center rounded-md bg-transparent px-3.5 text-[14px] font-medium whitespace-nowrap text-ink-3;
-  }
-
-  .tab:hover {
-    @apply text-ink;
-  }
-
-  .tab[aria-selected="true"] {
-    @apply text-ink;
-  }
-
-  .tab:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: -2px;
-  }
-
-  .tab-glow {
-    @apply pointer-events-none absolute bottom-0 left-0 overflow-hidden;
-  }
-
-  .tab-glow canvas {
-    @apply absolute bottom-0 left-0;
-  }
-
-  .tab-panels {
-    @apply flex flex-col gap-4;
-  }
-
-  .tab-panel {
-    @apply grid content-start gap-8 rounded-2xl border border-line bg-raised p-6 sm:p-8 lg:grid-cols-[0.75fr_1.25fr] lg:gap-12;
-  }
-
-  .tab-panel:focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 2px;
-  }
-
-  /* With tabs, every panel shares one cell: the tallest sets the height, and
-     switching crossfades instead of reflowing the page. */
-  [data-tabs-ready] .tablist {
-    @apply mb-5;
-  }
-
-  [data-tabs-ready] .tab-panels {
-    @apply grid;
-  }
-
-  [data-tabs-ready] .tab-panel {
-    grid-area: 1 / 1;
-    transition:
-      opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-      visibility 0s;
-  }
-
-  [data-tabs-ready] .tab-panel[data-inactive] {
-    visibility: hidden;
-    opacity: 0;
-    transition:
-      opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-      visibility 0s 180ms;
-  }
-
-  /* The selected tab already names the panel. */
-  [data-tabs-ready] .tab-title {
-    @apply sr-only;
-  }
-
-  .code-pane {
-    @apply min-w-0 overflow-hidden rounded-xl;
-    background-color: var(--color-code);
-    box-shadow: inset 0 0 0 1px var(--color-hair);
-  }
-
-  .code-pane-bar {
-    @apply truncate px-5 py-3 font-mono text-[11.5px];
-    color: var(--color-code-ink);
-    border-bottom: 1px solid rgb(255 255 255 / 0.08);
-  }
-
-  .code-pane pre {
-    @apply m-0 px-5 py-5 font-mono text-[12.5px] leading-[1.75] whitespace-pre-wrap;
-    overflow-wrap: anywhere;
-    color: var(--color-code-ink);
-  }
-
-  /* ---------- Agent ways ---------- */
-
-  .way-card {
-    @apply flex flex-col rounded-2xl border border-line bg-raised p-7;
-  }
-
-  /* The card for installing the skill is always dark, lit from behind a
-     wall of fluted glass (GLASS in gradients.ts) low in the card, under its
-     copy; the command row keeps its own solid ground. */
-  .way-card-accent {
-    @apply relative isolate overflow-hidden;
-    background-color: var(--color-surface);
-    border-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
-  }
-
-  /* The glass starts under the copy, so the light stays low at every width;
-     a phone's narrower card would otherwise lift the arc behind the text. */
-  .card-sky {
-    @apply pointer-events-none absolute inset-x-0 bottom-0 -z-20;
-    top: 38%;
-    mask-image: linear-gradient(to bottom, transparent, #000 35%);
-  }
-
-  .way-card-accent .way-label {
-    @apply text-ink-3;
-  }
-
-  .way-label {
-    @apply font-mono text-[12px] text-ink-4;
-  }
-
-  .way-quote {
-    @apply border-l-2 border-accent pl-4 text-[15px] leading-relaxed font-medium text-ink;
-  }
-
   /* ---------- Tables (docs) ---------- */
 
   .docs-table {
@@ -1426,23 +574,6 @@
 
   .docs-article:first-of-type {
     @apply border-t-0 pt-0;
-  }
-
-  /* ---------- Resource cards ---------- */
-
-  .res-card {
-    @apply flex flex-col rounded-2xl bg-raised p-6;
-    box-shadow: inset 0 0 0 1px var(--color-line);
-    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .res-card:hover {
-    box-shadow: inset 0 0 0 1px var(--color-hair-strong);
-    transform: translateY(-2px);
-  }
-
-  .res-card-hint {
-    @apply mt-5 font-mono text-[12px] text-accent;
   }
 
   /* ---------- Content pages (about, contact, privacy, terms) ---------- */

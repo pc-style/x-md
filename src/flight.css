@@ -1,0 +1,1204 @@
+.flight {
+  --flight-blue: #0769f5;
+  --flight-ink: #0c2039;
+  --flight-muted: #415674;
+  --code-key: #8ecaff;
+  --color-code: #051020;
+  --color-code-ink: #ecf6ff;
+  --color-code-dim: #a1b4cc;
+  --color-surface: white;
+  --color-raised: #f7fbff;
+  --color-raised-2: #eaf3ff;
+  --color-ink: var(--flight-ink);
+  --color-ink-2: var(--flight-muted);
+  --color-ink-3: #536882;
+  --color-ink-4: #596e86;
+  --color-line: #dae7f5;
+  --color-accent: #035ed7;
+  --color-accent-deep: #004aa9;
+  --color-accent-soft: rgb(7 105 245 / 9%);
+}
+
+.flight {
+  --clouds: url('./clouds.avif');
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+html[data-theme='dark'] .flight,
+.flight .night {
+  --color-surface: #070f1c;
+  --color-raised: #0d192a;
+  --color-raised-2: #172639;
+  --color-ink: #f1f7ff;
+  --color-ink-2: #c2d3e9;
+  --color-ink-3: #a0b3cc;
+  --color-ink-4: #92a7c2;
+  --color-line: #21334a;
+  --color-accent: #79bbff;
+  --color-accent-deep: #addaff;
+  --color-accent-soft: rgb(121 187 255 / 12%);
+}
+
+.flight-header,
+.flight-hero {
+  --color-accent: var(--flight-blue);
+  color: var(--flight-ink);
+  color-scheme: light;
+}
+
+.flight-header {
+  @apply absolute inset-x-0 z-10 mx-auto flex items-center justify-between;
+  width: min(88%, 1190px);
+  height: 94px;
+}
+
+.flight-header nav {
+  @apply flex items-center gap-[34px] text-[15px] font-bold;
+}
+
+.flight-header a,
+.flight-example {
+  @apply flex min-h-[42px] items-center gap-[7px];
+}
+
+.flight-header .flight-logo {
+  @apply block text-[34px] font-black tracking-[-0.075em];
+}
+
+.flight-header a:hover,
+.flight-logo span,
+.flight-hero h1 span,
+.flight-intro span,
+.flight-example:hover {
+  color: var(--flight-blue);
+}
+
+.flight-hero {
+  @apply relative isolate overflow-hidden text-center;
+  min-height: max(785px, 100svh);
+  padding: calc(94px + clamp(25px, 6vh, 110px)) 18px 165px;
+  background:
+    radial-gradient(ellipse at 50% 43%, white 5%, rgb(255 255 255 / 67%) 43%, transparent 82%),
+    linear-gradient(#acd9ff, #eefaff 55%, #78bcff);
+}
+
+/* The clouds are a layer of their own, a little wider than the sky, so they
+   can drift. */
+.flight-hero::before {
+  @apply pointer-events-none absolute inset-0 -z-10 mix-blend-screen;
+  right: -3%;
+  content: '';
+  background: var(--clouds) center / 100% 100% no-repeat;
+}
+
+/* The same clouds again, mirrored, larger and lower: the near layer. */
+.flight-hero::after {
+  @apply pointer-events-none absolute -z-10 mix-blend-screen;
+  inset: 42% -18% -34%;
+  content: '';
+  background: var(--clouds) center / 100% 100% no-repeat;
+  scale: -1 1;
+  opacity: 0.75;
+}
+
+.bird {
+  @apply pointer-events-none mx-auto w-[165px] overflow-visible;
+}
+
+.trail {
+  fill: none;
+  stroke: #3c91ed;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 5 7;
+}
+
+/* A phone shows the squeezed route (`flight` in landing.ts). */
+.trail-narrow {
+  display: none;
+}
+
+.trail-away {
+  visibility: hidden;
+}
+
+/* The bird ends the page over the last letter of the name. */
+.flight .host-mark {
+  position: relative;
+}
+
+.bird.landing {
+  @apply absolute m-0;
+  right: 0.02em;
+  bottom: 0.8em;
+  width: max(0.5em, 46px);
+}
+
+.trail-landing {
+  stroke: var(--color-accent);
+}
+
+.hero-h {
+  @apply font-black;
+  font-size: clamp(55px, 7.8vw, 120px);
+  letter-spacing: -0.055em;
+  line-height: 0.97;
+  margin: 30px 0 28px;
+}
+
+.flight-intro {
+  margin: 0 auto 34px;
+  color: var(--flight-muted);
+  font-size: clamp(17px, 1.48vw, 22px);
+  line-height: 1.45;
+  letter-spacing: -0.025em;
+}
+
+.flight-intro strong {
+  color: var(--flight-ink);
+}
+
+.convert-shell {
+  @apply mx-auto flex max-w-[655px] scroll-mt-[35vh] items-center gap-3.5 rounded-[21px] bg-white p-2 pl-[22px] text-[17px] leading-normal;
+  color: var(--flight-muted);
+  box-shadow:
+    0 15px 38px -10px rgb(33 90 156 / 22%),
+    0 2px 5px rgb(26 83 153 / 10%),
+    0 0 0 1px rgb(40 87 147 / 15%);
+}
+
+.convert-shell:focus-within {
+  outline: 2px solid var(--flight-blue);
+}
+
+.convert-shell input {
+  @apply min-w-0 flex-1 text-ellipsis;
+  color: var(--flight-ink);
+}
+
+.x-root .convert-shell input:focus-visible {
+  outline: none;
+}
+
+.convert-shell input::placeholder {
+  color: #617490;
+}
+
+.convert-shell button {
+  @apply flex cursor-pointer items-center justify-center gap-3.5 rounded-[14px] px-[22px] py-4 text-base leading-5 font-bold whitespace-nowrap text-white;
+  background: linear-gradient(#1879f2, #005ce9);
+  box-shadow:
+    inset 0 1px 2px rgb(255 255 255 / 40%),
+    0 2px 4px rgb(11 74 175 / 20%);
+}
+
+.convert-shell button:hover {
+  filter: brightness(0.93);
+}
+
+.convert-shell button:active {
+  transform: scale(0.97);
+}
+
+.flight-example {
+  @apply mx-auto mt-[13px] w-fit text-[15px] font-bold;
+  color: var(--flight-muted);
+}
+
+.flight-example span:first-child {
+  border-bottom: 1px dotted currentColor;
+}
+
+@media (min-width: 701px) and (max-height: 800px) {
+  .flight-hero {
+    padding-top: 100px;
+    padding-bottom: 90px;
+    min-height: 100svh;
+  }
+  .bird {
+    width: 132px;
+  }
+  .hero-h {
+    font-size: min(7.8vw, 13vh);
+    margin: 20px 0;
+  }
+}
+
+@media (max-width: 700px) {
+  .flight-header {
+    height: 76px;
+  }
+  .flight-header .flight-logo {
+    font-size: 28px;
+  }
+  .flight-header nav {
+    gap: clamp(10px, 4vw, 17px);
+    font-size: 14px;
+  }
+  .flight-hero {
+    min-height: 100svh;
+    padding-top: clamp(90px, 17svh, 141px);
+    padding-bottom: 100px;
+  }
+  .flight {
+    --clouds: url('./clouds-mobile.avif');
+  }
+  .bird {
+    width: 125px;
+  }
+  .trail-wide {
+    display: none;
+  }
+  .trail-narrow {
+    display: inline;
+  }
+  .hero-h {
+    font-size: 11.7vw;
+    margin: 30px 0 24px;
+  }
+  .flight-intro {
+    max-width: 340px;
+  }
+  .flight-intro br {
+    display: none;
+  }
+  .convert-shell {
+    @apply grid max-w-[425px] grid-cols-[auto_1fr] gap-2.5 p-[9px];
+  }
+  .convert-shell > svg {
+    margin-left: 10px;
+  }
+  .convert-shell input {
+    height: 44px;
+  }
+  .convert-shell button {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion] .flight-hero::before {
+    animation: cloud-drift 50s ease-in-out infinite alternate;
+  }
+
+  html[data-motion] .flight-hero::after {
+    animation: cloud-drift-near 31s ease-in-out infinite alternate;
+  }
+
+  @keyframes cloud-drift {
+    to {
+      transform: translateX(-2.8%);
+    }
+  }
+
+  @keyframes cloud-drift-near {
+    to {
+      transform: translateX(-5%);
+    }
+  }
+
+  /* Far things pass slower and near things faster: the far clouds scroll
+     away at three quarters of the page speed, the near ones rush up past
+     it. The gaps this opens are off screen by the time they exist. */
+  @supports (animation-timeline: scroll()) {
+    html[data-motion] .flight-hero::before {
+      animation:
+        cloud-drift 50s ease-in-out infinite alternate,
+        cloud-depth linear both;
+      animation-timeline: auto, scroll(root);
+      animation-range:
+        normal,
+        0 100vh;
+    }
+
+    html[data-motion] .flight-hero::after {
+      animation:
+        cloud-drift-near 31s ease-in-out infinite alternate,
+        cloud-rush linear both;
+      animation-timeline: auto, scroll(root);
+      animation-range:
+        normal,
+        0 100vh;
+    }
+
+    @keyframes cloud-depth {
+      to {
+        translate: 0 25vh;
+      }
+    }
+
+    @keyframes cloud-rush {
+      to {
+        translate: 0 -26vh;
+      }
+    }
+  }
+
+  html[data-motion] .bird {
+    --glide: 2.2s;
+    --glide-ease: cubic-bezier(0.3, 0.55, 0.25, 1);
+    --beat: 5s;
+  }
+
+  /* A wing beats by turning about the fold where it meets the body. Seen from
+     the side that is the wing getting shorter across the fold, so each wing
+     is squeezed along the line square to its own hinge. Quick beats carry the
+     bird in; after that it beats twice and glides. */
+  html[data-motion] .near-wing {
+    transform-origin: 94.5px 89px;
+    animation:
+      flap-near 0.26s ease-in-out 8 alternate,
+      beat-near var(--beat) ease-in-out var(--glide) infinite;
+  }
+
+  html[data-motion] .far-wing {
+    transform-origin: 95.5px 87px;
+    animation:
+      flap-far 0.26s ease-in-out 0.04s 8 alternate,
+      beat-far var(--beat) ease-in-out var(--glide) infinite;
+  }
+
+  @keyframes flap-near {
+    to {
+      transform: rotate(-31.5deg) scaleY(0.1) rotate(31.5deg);
+    }
+  }
+
+  @keyframes flap-far {
+    to {
+      transform: rotate(-12.2deg) scaleY(0.22) rotate(12.2deg);
+    }
+  }
+
+  @keyframes beat-near {
+    6%,
+    20% {
+      transform: rotate(-31.5deg) scaleY(0.1) rotate(31.5deg);
+    }
+    13% {
+      transform: rotate(-31.5deg) scaleY(1.03) rotate(31.5deg);
+    }
+    29% {
+      transform: rotate(-31.5deg) scaleY(1) rotate(31.5deg);
+    }
+  }
+
+  @keyframes beat-far {
+    7%,
+    21% {
+      transform: rotate(-12.2deg) scaleY(0.22) rotate(12.2deg);
+    }
+    14% {
+      transform: rotate(-12.2deg) scaleY(1.03) rotate(12.2deg);
+    }
+    30% {
+      transform: rotate(-12.2deg) scaleY(1) rotate(12.2deg);
+    }
+  }
+
+  /* Each beat lifts the bird and its nose; it sinks back through the glide. */
+  html[data-motion] .origami {
+    transform-origin: var(--tail);
+    animation: hover var(--beat) ease-in-out var(--glide) infinite;
+  }
+
+  @keyframes hover {
+    6% {
+      translate: 0 -2px;
+    }
+    20% {
+      translate: 0 -5px;
+      rotate: -2.5deg;
+    }
+    38% {
+      translate: 0 -5.5px;
+      rotate: -1.2deg;
+    }
+  }
+
+  @supports (offset-path: path('M0 0L1 1')) and (offset-anchor: 0 0) {
+    /* The tail stays on the path; `--level` turns the bird back by the
+       heading it arrives on, so it lands exactly as the markup draws it. */
+    html[data-motion] .glider {
+      offset-path: var(--route, var(--route-wide));
+      offset-rotate: auto var(--level, var(--level-wide));
+      offset-anchor: var(--tail);
+      offset-distance: 100%;
+      transform-origin: var(--tail);
+      animation: glide-in var(--glide) var(--glide-ease);
+    }
+
+    html[data-motion] mask[id^='trail'] path {
+      stroke-dasharray: 1;
+      animation: draw-trail var(--glide) var(--glide-ease);
+    }
+
+    /* The bird over the name waits out of sight until the name is typed
+       (`motion.ts`), then flies the same entrance. */
+    html[data-motion] .landing :is(.glider, mask path) {
+      animation: none;
+    }
+
+    .host-mark[data-type='armed'] .landing {
+      visibility: hidden;
+    }
+
+    .host-mark[data-type='play'] .landing .glider {
+      animation: glide-in var(--glide) var(--glide-ease) 0.35s both;
+    }
+
+    .host-mark[data-type='play'] .landing mask path {
+      animation: draw-trail var(--glide) var(--glide-ease) 0.35s both;
+    }
+
+    .host-mark[data-type='play'] .landing .near-wing {
+      animation:
+        flap-near 0.26s ease-in-out 0.35s 8 alternate,
+        beat-near var(--beat) ease-in-out calc(var(--glide) + 0.35s) infinite;
+    }
+
+    .host-mark[data-type='play'] .landing .far-wing {
+      animation:
+        flap-far 0.26s ease-in-out 0.39s 8 alternate,
+        beat-far var(--beat) ease-in-out calc(var(--glide) + 0.35s) infinite;
+    }
+
+    @media (max-width: 700px) {
+      .bird {
+        --route: var(--route-narrow);
+        --level: var(--level-narrow);
+        --away: var(--away-narrow);
+      }
+    }
+
+    /* Scrolling is what moves the bird on. The way out starts at the tail on
+       the heading the bird arrived on, so the first pixel of scroll moves it
+       from exactly where it rests, and scrolling back brings it home. */
+    @supports (animation-timeline: scroll()) {
+      html[data-motion] .away {
+        offset-path: var(--away, var(--away-wide));
+        offset-rotate: auto var(--level, var(--level-wide));
+        offset-anchor: var(--tail);
+        offset-distance: 0%;
+        animation: fly-away linear both;
+        animation-timeline: scroll(root);
+        animation-range: 0 34vh;
+      }
+
+      html[data-motion] .trail-away {
+        visibility: visible;
+      }
+
+      html[data-motion] mask[id^='away'] path {
+        stroke-dasharray: 1;
+        animation: draw-trail linear both;
+        animation-timeline: scroll(root);
+        animation-range: 0 34vh;
+      }
+
+      /* It gets smaller as it goes, about its tail, which stays on the trail. */
+      html[data-motion] .away .origami {
+        animation:
+          hover var(--beat) ease-in-out var(--glide) infinite,
+          recede linear both;
+        animation-timeline: auto, scroll(root);
+        animation-range:
+          normal,
+          0 34vh;
+      }
+    }
+  }
+
+  /* The bird starts far off and small, so it is still smaller than the loop
+     when it flies it, and reaches full size on the last stretch. */
+  @keyframes glide-in {
+    from {
+      offset-distance: 0%;
+      transform: scale(0.28);
+      opacity: 0;
+    }
+    8% {
+      opacity: 1;
+    }
+    46% {
+      transform: scale(0.4);
+    }
+  }
+
+  @keyframes draw-trail {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+
+  @keyframes fly-away {
+    to {
+      offset-distance: 100%;
+    }
+  }
+
+  @keyframes recede {
+    to {
+      scale: 0.72;
+    }
+  }
+
+  .flight-header svg,
+  .convert-shell button svg,
+  .flight-example span:last-child {
+    transition: transform 160ms ease-out;
+  }
+  .flight-header a:is(:hover, :focus-visible) svg {
+    transform: translate(2px, -2px);
+  }
+  .convert-shell button:is(:hover, :focus-visible) svg {
+    transform: translateX(3px);
+  }
+  .flight-example:is(:hover, :focus-visible) span:last-child {
+    transform: translateY(3px);
+  }
+}
+.mc {
+  --mc-ink: var(--flight-ink);
+  --mc-rail: 300px;
+  --mc-gap: 56px;
+  font-family: var(--font-sans);
+  position: relative;
+}
+.mc * {
+  box-sizing: border-box;
+}
+:where(.mc) :where(p, h2, h3, pre, blockquote) {
+  margin: 0;
+}
+.mc-wrap {
+  width: min(100% - 48px, 1120px);
+  margin-inline: auto;
+}
+
+/* ── Act 1: day ─────────────────────────────────────────────── */
+.mc-day {
+  --color-accent: var(--mc-ink);
+  --hc: 820px;
+  isolation: isolate;
+  overflow-x: clip;
+  color: var(--mc-ink);
+  padding-bottom: var(--dusk);
+  background: linear-gradient(#78bcff 0, #86c5ff 520px, #7dbfff 1100px, #6cb3fe 100%);
+  scroll-margin-top: 0;
+}
+.mc {
+  --dusk: 360px;
+}
+
+/* the cloud bank: solid above, the hero's halftone cloud edge below it */
+.mc-sky {
+  position: absolute;
+  top: -150px;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--hc) * -1);
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#0000, #000 150px);
+  mask-image: linear-gradient(#0000, #000 150px);
+}
+.mc-sky i {
+  position: absolute;
+  display: block;
+  scale: 1 -1;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  mask-mode: luminance;
+}
+.mc-deck {
+  inset: 0 -3%;
+  background: #fff;
+  -webkit-mask-image: var(--clouds), linear-gradient(#0000, #fff 170px);
+  mask-image: var(--clouds), linear-gradient(#0000, #fff 170px);
+  -webkit-mask-position:
+    center top,
+    center bottom;
+  mask-position:
+    center top,
+    center bottom;
+  -webkit-mask-size:
+    100% var(--hc),
+    100% calc(100% - var(--hc) + 170px);
+  mask-size:
+    100% var(--hc),
+    100% calc(100% - var(--hc) + 170px);
+}
+.mc-shade {
+  inset: 0 -34% calc(var(--hc) * 0.72) -34%;
+  background: #a9d3ff;
+  opacity: 0.5;
+  scale: -1 -1 !important;
+  -webkit-mask-image: var(--clouds);
+  mask-image: var(--clouds);
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+/* x.com: the response is the cloud */
+.mc-x {
+  position: relative;
+  padding-top: 54px;
+  text-align: center;
+}
+.mc-cmd {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.5;
+  color: rgb(12 32 57 / 0.62);
+  overflow-wrap: anywhere;
+}
+.mc-cmd b {
+  font-weight: 700;
+  color: var(--mc-ink);
+}
+.mc-cmd b i {
+  font-style: normal;
+  color: #0550e0;
+}
+.mc-cmd span {
+  white-space: nowrap;
+}
+.mc-strata {
+  display: grid;
+  gap: 9px;
+  margin-top: 30px;
+  font-family: var(--font-mono);
+  color: #4f8fdc;
+  white-space: nowrap;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, #0000, #000 16%, #000 84%, #0000);
+  mask-image: linear-gradient(90deg, #0000, #000 16%, #000 84%, #0000);
+}
+.mc-strata span {
+  display: block;
+  width: max-content;
+  font-size: var(--s);
+  line-height: 1.25;
+  opacity: var(--o);
+  margin-left: var(--x);
+}
+.mc-said {
+  position: relative;
+  margin-top: 34px;
+}
+.mc-said small {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: rgb(12 32 57 / 0.6);
+}
+.mc-said p {
+  margin-top: 10px;
+  font-weight: 900;
+  font-size: clamp(2.1rem, 5.2vw, 4.1rem);
+  line-height: 1;
+  letter-spacing: -0.05em;
+}
+
+/* mdfromx.com: the post, in clear air */
+.mc-clear {
+  position: relative;
+  width: min(100% - 48px, 740px);
+  margin-inline: auto;
+  padding-top: 250px;
+  view-timeline: --mc-clear block;
+}
+.mc-out {
+  margin-top: 22px;
+  font-family: var(--font-mono);
+  font-size: clamp(14px, 1.42vw, 18.5px);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mc-out b {
+  font-weight: 700;
+}
+.mc-out i,
+.mc-lines i {
+  font-style: normal;
+  opacity: 0.58;
+}
+.mc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 30px;
+  margin-top: 30px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.mc-links a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgb(12 32 57 / 0.3);
+  text-underline-offset: 5px;
+}
+.mc-links a:hover {
+  text-decoration-color: currentColor;
+}
+.mc-links a:last-child {
+  color: #0444c8;
+}
+
+.mc-bird {
+  --glide: 0s;
+  --beat: 5s;
+  position: absolute;
+  left: max(-74px, 12px - (100vw - 100%) / 2);
+  top: 96px;
+  width: 118px;
+  overflow: visible;
+  pointer-events: none;
+}
+.mc-bird .mc-trail {
+  fill: none;
+  stroke: #3c91ed;
+  stroke-width: 2.2px;
+  stroke-linecap: round;
+  stroke-dasharray: 5 8;
+}
+
+/* what survives */
+.mc-keeps {
+  padding-block: 150px 60px;
+}
+.mc-h {
+  font-weight: 900;
+  font-size: clamp(2.1rem, 4.4vw, 3.5rem);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  max-width: 14ch;
+}
+.mc-rows {
+  margin-top: 54px;
+}
+.mc-row > div {
+  min-width: 0;
+}
+.mc-row {
+  display: grid;
+  grid-template-columns: var(--mc-rail) minmax(0, 1fr);
+  column-gap: var(--mc-gap);
+  padding-block: 30px;
+  border-top: 1px solid var(--mc-hair);
+}
+.mc-day {
+  --mc-hair: rgb(12 32 57 / 0.17);
+  --mc-soft: rgb(12 32 57 / 0.72);
+  --mc-chip: rgb(255 255 255 / 0.5);
+}
+.mc-row h3 {
+  font-size: 21px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.mc-row h3 + p {
+  margin-top: 8px;
+  max-width: 31ch;
+  font-size: 15.5px;
+  line-height: 1.5;
+  color: var(--mc-soft);
+}
+.mc code {
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--mc-chip);
+  white-space: nowrap;
+}
+.mc-req {
+  display: inline-block;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--mc-soft);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
+.mc-req:hover {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.mc-lines {
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.72;
+}
+.mc-lines span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.62;
+}
+.mc-lines span.mc-on {
+  opacity: 1;
+  font-weight: 700;
+}
+
+@media (width<=820px) {
+  .mc {
+    --mc-gap: 0px;
+  }
+  .mc-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 16px;
+  }
+  .mc-row h3 + p {
+    max-width: 46ch;
+  }
+}
+@media (width<=700px) {
+  .mc-day {
+    --hc: 640px;
+  }
+  .mc {
+    --dusk: 250px;
+  }
+  .mc-wrap {
+    width: calc(100% - 40px);
+  }
+  .mc-x {
+    padding-top: 40px;
+  }
+  .mc-cmd {
+    font-size: 12.5px;
+  }
+  .mc-said p {
+    font-size: 7.7vw;
+  }
+  .mc-clear {
+    width: calc(100% - 40px);
+    padding-top: 200px;
+  }
+  .mc-bird {
+    left: auto;
+    right: 18px;
+    top: 70px;
+    width: 84px;
+  }
+  .mc-keeps {
+    padding-block: 110px 40px;
+  }
+  .mc-lines {
+    font-size: 12.5px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion] .mc-strata span {
+    animation: mc-drift var(--t) linear infinite alternate;
+  }
+  html[data-motion] .mc-strata span:nth-child(even) {
+    animation-direction: alternate-reverse;
+  }
+  @keyframes mc-drift {
+    to {
+      translate: -9% 0;
+    }
+  }
+  html[data-motion] .mc-deck {
+    animation: mc-deck 46s ease-in-out infinite alternate;
+  }
+  @keyframes mc-deck {
+    to {
+      translate: -2.2% 0;
+    }
+  }
+  /* the bird comes out of the cloud as the post scrolls into view */
+  @supports (animation-timeline: view()) and (offset-path: var(--route)) and (offset-anchor: 0 0) {
+    html[data-motion] .mc-glider {
+      offset-path: var(--route);
+      offset-rotate: auto 30.1deg;
+      offset-anchor: 15px 115px;
+      offset-distance: 100%;
+      animation: mc-glide linear both;
+      animation-timeline: --mc-clear;
+      animation-range: entry -20% entry 55%;
+    }
+    html[data-motion] .mc-bird mask path {
+      stroke-dasharray: 1;
+      animation: draw-trail linear both;
+      animation-timeline: --mc-clear;
+      animation-range: entry -20% entry 55%;
+    }
+    @keyframes mc-glide {
+      from {
+        offset-distance: 0%;
+      }
+    }
+  }
+}
+/* ── Act 2: dusk to night ───────────────────────────────────── */
+.mc-night {
+  --color-accent: var(--mc-soft);
+  --mc-hair: rgb(255 255 255 / 0.16);
+  --mc-soft: #c3d6f1;
+  --mc-chip: rgb(255 255 255 / 0.11);
+  --mc-top: #3d7fdc;
+  isolation: isolate;
+  color: #f3f8ff;
+  background: linear-gradient(
+    var(--mc-top) 0,
+    #2c64c2 170px,
+    #183f8a 34%,
+    #0d2552 60%,
+    #081428 84%,
+    #070f1c 100%
+  );
+  padding-block: 120px 70px;
+}
+/* dusk rises as the same halftone cloud, one tone darker than the day */
+.mc-dusk {
+  position: absolute;
+  left: -3%;
+  right: -3%;
+  bottom: calc(100% - 1px);
+  height: calc(var(--dusk) + 140px);
+  z-index: -1;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(#0000, #000 62%);
+  mask-image: linear-gradient(#0000, #000 62%);
+}
+.mc-dusk:before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#62a4f6, var(--mc-top));
+  -webkit-mask:
+    var(--clouds) center bottom / 100% auto no-repeat,
+    linear-gradient(#0000 55%, #fff) center bottom / 100% 100% no-repeat;
+  mask:
+    var(--clouds) center bottom / 100% auto no-repeat,
+    linear-gradient(#0000 55%, #fff) center bottom / 100% 100% no-repeat;
+  mask-mode: luminance;
+}
+.mc-block {
+  display: grid;
+  grid-template-columns: var(--mc-rail) minmax(0, 1fr);
+  column-gap: var(--mc-gap);
+  scroll-margin-top: 40px;
+}
+.mc-block + .mc-block {
+  margin-top: 130px;
+}
+.mc-h2 {
+  align-self: start;
+  position: sticky;
+  top: 36px;
+  font-weight: 900;
+  font-size: clamp(1.7rem, 2.7vw, 2.2rem);
+  line-height: 1.06;
+  letter-spacing: -0.04em;
+  max-width: 12ch;
+  text-wrap: balance;
+  padding-top: 27px;
+}
+
+.mc-way {
+  padding-block: 30px 34px;
+  border-top: 1px solid var(--mc-hair);
+}
+.mc-way h3 {
+  display: inline;
+  font-size: 17px;
+  font-weight: 700;
+}
+.mc-way h3 + p {
+  display: inline;
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--mc-soft);
+}
+.mc-way h3 + p a,
+.mc-faq p a {
+  color: #fff;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 255 255 / 0.4);
+  text-underline-offset: 4px;
+}
+.mc-way h3 + p a:hover {
+  text-decoration-color: #fff;
+}
+.mc-give {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 28px;
+  margin-top: 18px;
+}
+.mc-say {
+  font-weight: 900;
+  font-size: clamp(1.75rem, 3.9vw, 3.05rem);
+  line-height: 1.04;
+  letter-spacing: -0.045em;
+}
+.mc-say b {
+  font-weight: 900;
+  color: #8fccff;
+}
+.mc-line {
+  font-family: var(--font-mono);
+  font-size: clamp(14px, 1.55vw, 19px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mc-line i {
+  font-style: normal;
+  opacity: 0.5;
+  user-select: none;
+}
+.mc-copybtn {
+  flex: none;
+  font: 700 14px/1 var(--font-sans);
+  color: inherit;
+  background: none;
+  border: 1px solid rgb(255 255 255 / 0.34);
+  border-radius: 9px;
+  padding: 10px 14px;
+  min-width: 74px;
+  cursor: pointer;
+}
+.mc-copybtn:hover {
+  border-color: #fff;
+  background: rgb(255 255 255 / 0.08);
+}
+.mc-copybtn[data-copied] {
+  background: #fff;
+  border-color: #fff;
+  color: #0c2039;
+}
+
+.mc-docs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 40px;
+}
+.mc-docs a {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 19px;
+  border-top: 1px solid var(--mc-hair);
+  color: inherit;
+  text-decoration: none;
+  font-size: 17px;
+  font-weight: 700;
+}
+.mc-docs a span {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mc-soft);
+  white-space: nowrap;
+}
+.mc-docs a:hover span {
+  color: #fff;
+}
+.mc-docs a:hover {
+  border-top-color: rgb(255 255 255 / 0.6);
+}
+
+.mc-faq details {
+  border-top: 1px solid var(--mc-hair);
+}
+.mc-faq summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding-block: 20px;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.mc-faq summary::-webkit-details-marker {
+  display: none;
+}
+.mc-faq summary:after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-right: 2px solid;
+  border-bottom: 2px solid;
+  rotate: 45deg;
+  translate: 0 -3px;
+  opacity: 0.6;
+  transition:
+    rotate 0.18s ease-out,
+    translate 0.18s ease-out;
+}
+.mc-faq details[open] summary:after {
+  rotate: -135deg;
+  translate: 0 2px;
+}
+.mc-faq summary:hover:after {
+  opacity: 1;
+}
+.mc-faq p {
+  max-width: 62ch;
+  padding-bottom: 26px;
+  font-size: 15.5px;
+  line-height: 1.62;
+  color: var(--mc-soft);
+}
+
+@media (width<=820px) {
+  .mc-block {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 26px;
+  }
+  .mc-block + .mc-block {
+    margin-top: 96px;
+  }
+  .mc-h2 {
+    position: static;
+    max-width: 18ch;
+    padding-top: 0;
+  }
+}
+@media (width<=700px) {
+  .mc-night {
+    padding-block: 70px 40px;
+  }
+  .mc-way h3,
+  .mc-way h3 + p {
+    display: block;
+  }
+  .mc-way h3 + p {
+    margin-top: 6px;
+  }
+  .mc-give {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .mc-docs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mc-faq summary {
+    font-size: 17px;
+  }
+}

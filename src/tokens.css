@@ -38,13 +38,9 @@
   --tracking-wordmark: -0.025em;
 }
 
-/* Dark is the default theme. `.night` bands (the landing hero and closing call
-   to action) take the same values in either theme, so the Orbit gradient
-   always sits on the dark it was tuned for. The landing header joins them
-   while it is transparent over the hero (`data-top`, set in index.html). */
+/* Night bands keep their dark backdrop in either theme. */
 html[data-theme="dark"],
-.night,
-html[data-top] [data-over="night"] {
+.night {
   --color-surface: #080b09;
   --color-raised: #0f1310;
   --color-raised-2: #171c18;
@@ -69,4 +65,3 @@ html[data-top] [data-over="night"] {
   --color-code-ink: #f0eee6;
   --color-code-dim: #96938a;
 }
-

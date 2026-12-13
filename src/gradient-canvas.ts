@@ -19,16 +19,6 @@ function softwareRendered(): boolean {
 
 /** The chrome fills show only through their own letters, which needs a text mask. */
 const textMask = () => CSS.supports('mask-clip', 'text') || CSS.supports('-webkit-mask-clip', 'text')
-const TEXT_FILLS = new Set(['mark', 'name'])
-
-/**
- * Full-band skies with no hard edge in them: at one canvas pixel per CSS pixel
- * they look the same on a high-density screen and cost less than half as much.
- * It also keeps the eclipse inside the engine's pixel budget: at 1.5 its band
- * is over it on a laptop, so it rendered at one size and changed to another
- * whenever a scroll started or stopped.
- */
-const SOFT = new Set(['aurora', 'eclipse', 'dawn'])
 
 /**
  * Mounts the live gradients on every `canvas[data-gradient]`, each with the
@@ -38,19 +28,17 @@ const SOFT = new Set(['aurora', 'eclipse', 'dawn'])
  * paints (a CSS fallback, or the name's static fill), and fades in once the
  * engine has copied a real frame (`data-painted`). The engine pauses offscreen
  * and hidden canvases, renders a single still frame for reduced motion, and
- * keeps the fallback when WebGL2 is missing. The hero's arc gets the engine's
- * larger primary pixel budget. The engine and the presets are only downloaded
- * once they will be used.
+ * keeps the fallback when WebGL2 is missing.
  */
 export async function setupGradients(root: HTMLElement) {
   const canvases = [...root.querySelectorAll<HTMLCanvasElement>('canvas[data-gradient]')].filter(
-    (canvas) => !TEXT_FILLS.has(canvas.dataset.gradient ?? '') || textMask(),
+    (canvas) => canvas.dataset.gradient !== 'name' || textMask(),
   )
   if (!canvases.length || softwareRendered()) return
   const [{ mountGradient }, { GRADIENTS }] = await Promise.all([import('./gradient-engine/mount'), import('./gradients')])
   canvases.forEach((canvas, index) => {
     const name = canvas.dataset.gradient ?? ''
     const params = GRADIENTS[name]
-    if (params) mountGradient(canvas, params, { primary: index === 0, maxDpr: SOFT.has(name) ? 1 : undefined })
+    if (params) mountGradient(canvas, params, { primary: index === 0, maxDpr: name === 'dawn' ? 1 : undefined })
   })
 }
