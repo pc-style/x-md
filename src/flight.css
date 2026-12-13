@@ -579,6 +579,7 @@ html[data-theme='dark'] .flight,
 
 /* ── Act 1: day ─────────────────────────────────────────────── */
 .mc-day {
+  --color-accent: var(--mc-ink);
   --hc: 820px;
   isolation: isolate;
   overflow-x: clip;
@@ -751,7 +752,7 @@ html[data-theme='dark'] .flight,
   --glide: 0s;
   --beat: 5s;
   position: absolute;
-  left: -74px;
+  left: max(-74px, 12px - (100vw - 100%) / 2);
   top: 96px;
   width: 118px;
   overflow: visible;
@@ -947,6 +948,7 @@ html[data-theme='dark'] .flight,
 }
 /* ── Act 2: dusk to night ───────────────────────────────────── */
 .mc-night {
+  --color-accent: var(--mc-soft);
   --mc-hair: rgb(255 255 255 / 0.16);
   --mc-soft: #c3d6f1;
   --mc-chip: rgb(255 255 255 / 0.11);

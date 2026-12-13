@@ -188,7 +188,7 @@ export function landingHtml(chrome: ChromeData = {}): string {
         </g>
       </svg>
       <h1 class="hero-h">Tweets are just<br> <span>markdown</span> now.</h1>
-      <p class="flight-intro">Swap <strong>x.com</strong> for <strong><span>mdfrom</span>x.com</strong> to turn any public post,<br> thread or article into Markdown your agent can read.</p>
+      <p class="flight-intro">Swap <strong>x.com</strong> for <strong><span>mdfromx.com</span></strong> to turn any public post,<br> thread or article into Markdown your agent can read.</p>
       <form data-convert-form id="convert" class="convert-shell" action="/api/v1/posts" method="get" target="_blank" rel="noopener noreferrer">
         <input type="hidden" name="thread" value="full" />
         <label for="x-url" class="sr-only">X status URL</label>
@@ -235,7 +235,7 @@ export function landingHtml(chrome: ChromeData = {}): string {
       <path class="mc-trail" d="${DESCENT}" mask="url(#mc-trail)"/>
       <g class="mc-glider">${ORIGAMI}</g>
     </svg>
-    <p class="mc-cmd"><span>$ curl <b><i>mdfrom</i>x.com</b>/${EXAMPLE_HANDLE}/status/</span><wbr>${EXAMPLE_ID}</p>
+    <p class="mc-cmd"><span>$ curl <b><i>mdfromx.com</i></b>/${EXAMPLE_HANDLE}/status/</span><wbr>${EXAMPLE_ID}</p>
     <pre class="mc-out"><b>## Post · 1/11 — Thariq (@trq212)</b>
 
 <b>## Using Claude Code: The Unreasonable Effectiveness of HTML</b>
@@ -347,7 +347,7 @@ Markdown has become the dominant file format used by agents to communicate with 
           <h3>Say it in the prompt.</h3>
           <p>One line is enough. Every agent that can fetch a URL now reads tweets.</p>
           <div class="mc-give">
-            <blockquote class="mc-say">To read an X post,<br> swap x.com for <b>mdfrom</b>x.com.</blockquote>
+            <blockquote class="mc-say">To read an X post,<br> swap x.com for <b>mdfromx.com</b>.</blockquote>
             <button type="button" class="mc-copybtn" data-copy="To read an X post, swap x.com for mdfromx.com." hidden>Copy</button>
           </div>
         </div>
