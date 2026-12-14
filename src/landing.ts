@@ -18,10 +18,9 @@ const SKILL_CMD = 'bunx skills add pc-style/x-md -g -y'
  * The bird's flight: the points of one cubic Bézier path that ends at the tip
  * of its tail. The dotted trail is this path, and with motion the bird glides
  * in along it, turning with it, while a mask uncovers the trail behind it
- * (`flight.css`). A phone gets the same route squeezed toward the tail, so the
- * loop fits beside the bird.
+ * (`flight.css`). Compress the approach on phones to keep the dip in view.
  */
-const ROUTE = [[-820, 90], [-490, -38], [-415, 202], [-245, 119], [-192, 12], [-197, 73], [-102, 159], [15, 115]]
+const ROUTE = [[-820, 112], [-610, 220], [-480, 4], [-313, 64], [-102, 159], [15, 115]]
 const [TAIL_X, TAIL_Y] = ROUTE[ROUTE.length - 1]
 
 /**
@@ -78,14 +77,6 @@ const ORIGAMI = `<g class="origami">
             <path fill="#004bdf" d="m149 53 31 21-23-4Z" />
           </g>`
 
-
-/**
- * The bird at the end of the page, come down over the name on the short
- * route. With motion it flies in as the name is typed. It sits inside the
- * name's own box, so it carries no whitespace: the name's text stays the name.
- */
-const LANDED_BIRD = `<svg aria-hidden="true" class="bird landing" viewBox="0 0 180 140" style="${routeVars(ROUTE_NARROW, ROUTE_NARROW)}">${trail('trail-landing', ROUTE_NARROW, 'trail-landing')}<g class="glider">${ORIGAMI}</g></svg>`.replace(/>\s+</g, '><')
-
 /**
  * The closing band ends on the product's name at full size, at dawn.
  * One box per letter of "mdfrom", so `motion.ts` can type them in front of the
@@ -94,7 +85,7 @@ const LANDED_BIRD = `<svg aria-hidden="true" class="bird landing" viewBox="0 0 1
  */
 const hostMark = `<p class="host-mark" aria-hidden="true"><span class="host-mark-prefix"><canvas class="gradient-canvas host-mark-fill" data-gradient="name"></canvas>${[...'mdfrom']
   .map((letter, i) => `<span style="--i:${i}">${letter}</span>`)
-  .join('')}</span><span class="host-mark-caret"></span><span class="host-mark-host">x.com</span>${LANDED_BIRD}</p>`
+  .join('')}</span><span class="host-mark-caret"></span><span class="host-mark-host">x.com</span></p>`
 
 /**
  * Shared with the FAQPage JSON-LD in `index.html`, which must repeat these
@@ -157,7 +148,6 @@ const FAQ_ITEMS = FAQ.map(
 ).join('\n          ')
 
 const X_MARKUP = `&lt;!DOCTYPE html&gt;&lt;html lang="en" dir="ltr" data-app-env="prod"&gt;&lt;head&gt;&lt;meta charSet="utf-8" nonce="JCApsPM44mDDnid3Yl…"&gt;&lt;meta name="viewport" content="width=device-width…`
-const DESCENT = "M-20 -440C-60 -330 -215 -280 -215 -90C-215 60 -225 185 -154 119S-120 12 -123 73S-61 159 15 115"
 export function landingHtml(chrome: ChromeData = {}): string {
   return `
 <div class="x-root flight w-full max-w-full overflow-x-clip">
@@ -230,11 +220,6 @@ export function landingHtml(chrome: ChromeData = {}): string {
   </div>
 
   <div class="mc-clear">
-    <svg class="mc-bird" style="--route: path('${DESCENT}'); --tail: ${TAIL_X}px ${TAIL_Y}px" aria-hidden="true" viewBox="0 0 180 140">
-      <mask id="mc-trail" maskUnits="userSpaceOnUse" x="-500" y="-700" width="900" height="1000"><path d="${DESCENT}" pathLength="1" stroke="white" stroke-width="6" fill="none"/></mask>
-      <path class="mc-trail" d="${DESCENT}" mask="url(#mc-trail)"/>
-      <g class="mc-glider">${ORIGAMI}</g>
-    </svg>
     <p class="mc-cmd"><span>$ curl <b><i>mdfromx.com</i></b>/${EXAMPLE_HANDLE}/status/</span><wbr>${EXAMPLE_ID}</p>
     <pre class="mc-out"><b>## Post · 1/11 — Thariq (@trq212)</b>
 

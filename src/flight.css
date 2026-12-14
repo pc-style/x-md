@@ -123,22 +123,6 @@ html[data-theme='dark'] .flight,
   visibility: hidden;
 }
 
-/* The bird ends the page over the last letter of the name. */
-.flight .host-mark {
-  position: relative;
-}
-
-.bird.landing {
-  @apply absolute m-0;
-  right: 0.02em;
-  bottom: 0.8em;
-  width: max(0.5em, 46px);
-}
-
-.trail-landing {
-  stroke: var(--color-accent);
-}
-
 .hero-h {
   @apply font-black;
   font-size: clamp(55px, 7.8vw, 120px);
@@ -336,64 +320,53 @@ html[data-theme='dark'] .flight,
   }
 
   html[data-motion] .bird {
-    --glide: 2.2s;
-    --glide-ease: cubic-bezier(0.3, 0.55, 0.25, 1);
-    --beat: 5s;
+    --glide: 1.85s;
+    --glide-ease: cubic-bezier(0.24, 0.48, 0.24, 1);
+    --beat: 6.4s;
   }
 
-  /* A wing beats by turning about the fold where it meets the body. Seen from
-     the side that is the wing getting shorter across the fold, so each wing
-     is squeezed along the line square to its own hinge. Quick beats carry the
-     bird in; after that it beats twice and glides. */
+  /* Turn into each fold's coordinate system so the roots stay attached as
+     the tips sweep back. The far wing trails the nearer one slightly. */
   html[data-motion] .near-wing {
+    --hinge: -31.5deg;
+    --lag: 0s;
     transform-origin: 94.5px 89px;
-    animation:
-      flap-near 0.26s ease-in-out 8 alternate,
-      beat-near var(--beat) ease-in-out var(--glide) infinite;
   }
 
   html[data-motion] .far-wing {
+    --hinge: -12.2deg;
+    --lag: 65ms;
     transform-origin: 95.5px 87px;
+  }
+
+  html[data-motion] :is(.near-wing, .far-wing) {
+    --unfold: calc(-1 * var(--hinge));
     animation:
-      flap-far 0.26s ease-in-out 0.04s 8 alternate,
-      beat-far var(--beat) ease-in-out var(--glide) infinite;
+      approach var(--glide) ease-in-out var(--lag),
+      wingbeat var(--beat) ease-in-out calc(var(--glide) + var(--lag)) infinite;
   }
 
-  @keyframes flap-near {
-    to {
-      transform: rotate(-31.5deg) scaleY(0.1) rotate(31.5deg);
+  @keyframes approach {
+    16%, 52% {
+      transform: rotate(var(--hinge)) skewX(18deg) scaleY(0.31) rotate(var(--unfold));
+    }
+    34%, 77% {
+      transform: rotate(var(--hinge)) skewX(-4deg) scaleY(1.07) rotate(var(--unfold));
     }
   }
 
-  @keyframes flap-far {
-    to {
-      transform: rotate(-12.2deg) scaleY(0.22) rotate(12.2deg);
-    }
-  }
-
-  @keyframes beat-near {
-    6%,
-    20% {
-      transform: rotate(-31.5deg) scaleY(0.1) rotate(31.5deg);
-    }
-    13% {
-      transform: rotate(-31.5deg) scaleY(1.03) rotate(31.5deg);
+  @keyframes wingbeat {
+    24%, 53% {
+      transform: none;
     }
     29% {
-      transform: rotate(-31.5deg) scaleY(1) rotate(31.5deg);
+      transform: rotate(var(--hinge)) skewX(17deg) scaleY(0.38) rotate(var(--unfold));
     }
-  }
-
-  @keyframes beat-far {
-    7%,
-    21% {
-      transform: rotate(-12.2deg) scaleY(0.22) rotate(12.2deg);
+    36%, 48% {
+      transform: rotate(var(--hinge)) skewX(-3deg) scaleY(1.04) rotate(var(--unfold));
     }
-    14% {
-      transform: rotate(-12.2deg) scaleY(1.03) rotate(12.2deg);
-    }
-    30% {
-      transform: rotate(-12.2deg) scaleY(1) rotate(12.2deg);
+    41% {
+      transform: rotate(var(--hinge)) skewX(10deg) scaleY(0.64) rotate(var(--unfold));
     }
   }
 
@@ -404,16 +377,21 @@ html[data-theme='dark'] .flight,
   }
 
   @keyframes hover {
-    6% {
-      translate: 0 -2px;
+    24% {
+      translate: -3px 4px;
+      rotate: 1.6deg;
     }
-    20% {
-      translate: 0 -5px;
-      rotate: -2.5deg;
+    34% {
+      translate: 1px -2px;
+      rotate: -3deg;
     }
-    38% {
-      translate: 0 -5.5px;
-      rotate: -1.2deg;
+    48% {
+      translate: 4px -8px;
+      rotate: -2deg;
+    }
+    72% {
+      translate: 6px -4px;
+      rotate: 1deg;
     }
   }
 
@@ -431,37 +409,19 @@ html[data-theme='dark'] .flight,
 
     html[data-motion] mask[id^='trail'] path {
       stroke-dasharray: 1;
-      animation: draw-trail var(--glide) var(--glide-ease);
-    }
-
-    /* The bird over the name waits out of sight until the name is typed
-       (`motion.ts`), then flies the same entrance. */
-    html[data-motion] .landing :is(.glider, mask path) {
-      animation: none;
-    }
-
-    .host-mark[data-type='armed'] .landing {
-      visibility: hidden;
-    }
-
-    .host-mark[data-type='play'] .landing .glider {
-      animation: glide-in var(--glide) var(--glide-ease) 0.35s both;
-    }
-
-    .host-mark[data-type='play'] .landing mask path {
-      animation: draw-trail var(--glide) var(--glide-ease) 0.35s both;
-    }
-
-    .host-mark[data-type='play'] .landing .near-wing {
       animation:
-        flap-near 0.26s ease-in-out 0.35s 8 alternate,
-        beat-near var(--beat) ease-in-out calc(var(--glide) + 0.35s) infinite;
+        draw-trail var(--glide) var(--glide-ease),
+        clear-wake 1.3s ease-out var(--glide) forwards;
     }
 
-    .host-mark[data-type='play'] .landing .far-wing {
-      animation:
-        flap-far 0.26s ease-in-out 0.39s 8 alternate,
-        beat-far var(--beat) ease-in-out calc(var(--glide) + 0.35s) infinite;
+    @keyframes clear-wake {
+      from {
+        stroke-dashoffset: 0;
+      }
+      to {
+        stroke-dashoffset: -1;
+        opacity: 0;
+      }
     }
 
     @media (max-width: 700px) {
@@ -510,8 +470,7 @@ html[data-theme='dark'] .flight,
     }
   }
 
-  /* The bird starts far off and small, so it is still smaller than the loop
-     when it flies it, and reaches full size on the last stretch. */
+  /* Bank into the dip, then flare and settle just above the headline. */
   @keyframes glide-in {
     from {
       offset-distance: 0%;
@@ -521,8 +480,11 @@ html[data-theme='dark'] .flight,
     8% {
       opacity: 1;
     }
-    46% {
-      transform: scale(0.4);
+    36% {
+      transform: scale(0.65) rotate(-12deg);
+    }
+    68% {
+      transform: scale(1.03) rotate(-5deg);
     }
   }
 
@@ -709,7 +671,6 @@ html[data-theme='dark'] .flight,
   width: min(100% - 48px, 740px);
   margin-inline: auto;
   padding-top: 250px;
-  view-timeline: --mc-clear block;
 }
 .mc-out {
   margin-top: 22px;
@@ -746,24 +707,6 @@ html[data-theme='dark'] .flight,
 }
 .mc-links a:last-child {
   color: #0444c8;
-}
-
-.mc-bird {
-  --glide: 0s;
-  --beat: 5s;
-  position: absolute;
-  left: max(-74px, 12px - (100vw - 100%) / 2);
-  top: 96px;
-  width: 118px;
-  overflow: visible;
-  pointer-events: none;
-}
-.mc-bird .mc-trail {
-  fill: none;
-  stroke: #3c91ed;
-  stroke-width: 2.2px;
-  stroke-linecap: round;
-  stroke-dasharray: 5 8;
 }
 
 /* what survives */
@@ -888,12 +831,6 @@ html[data-theme='dark'] .flight,
     width: calc(100% - 40px);
     padding-top: 200px;
   }
-  .mc-bird {
-    left: auto;
-    right: 18px;
-    top: 70px;
-    width: 84px;
-  }
   .mc-keeps {
     padding-block: 110px 40px;
   }
@@ -920,29 +857,6 @@ html[data-theme='dark'] .flight,
   @keyframes mc-deck {
     to {
       translate: -2.2% 0;
-    }
-  }
-  /* the bird comes out of the cloud as the post scrolls into view */
-  @supports (animation-timeline: view()) and (offset-path: var(--route)) and (offset-anchor: 0 0) {
-    html[data-motion] .mc-glider {
-      offset-path: var(--route);
-      offset-rotate: auto 30.1deg;
-      offset-anchor: 15px 115px;
-      offset-distance: 100%;
-      animation: mc-glide linear both;
-      animation-timeline: --mc-clear;
-      animation-range: entry -20% entry 55%;
-    }
-    html[data-motion] .mc-bird mask path {
-      stroke-dasharray: 1;
-      animation: draw-trail linear both;
-      animation-timeline: --mc-clear;
-      animation-range: entry -20% entry 55%;
-    }
-    @keyframes mc-glide {
-      from {
-        offset-distance: 0%;
-      }
     }
   }
 }
