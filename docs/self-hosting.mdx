@@ -75,7 +75,7 @@ The caps in `lib/import.ts` (`IMPORT_MAX_POSTS`, `IMPORT_MAX_CONCURRENCY_PER_BAS
 
 ## The post archive
 
-Bulk imports store what they walk, per account, so repeat imports only fetch the gap. With the shared Redis below configured the archive is durable across instances and deploys; without it, it lives in process memory for the life of the function. Keys are `hist:{handle}:index`, `hist:{handle}:ids` (a sorted set by post time), and `hist:{handle}:posts`. Each key expires 90 days after the account's last import (`ARCHIVE_TTL_SECONDS` in `lib/history.ts`), so the store holds the accounts in use rather than every account ever imported. Budget roughly 2 KB per post; a 3000-post account is about 6 MB.
+Bulk imports store what they walk, per account, so repeat imports only fetch the gap. With the shared Redis below configured the archive is durable across instances and deploys; without it, it lives in process memory for the life of the function. Keys are `hist:{handle}:index`, `hist:{handle}:ids` (a sorted set by post time), and `hist:{handle}:posts`. Each key expires 90 days after the account's last import (`ARCHIVE_TTL_SECONDS` in `lib/history.ts`), so the store holds the accounts in use rather than every account ever imported. Archives stored by a version before the expiry existed have none until their account is imported again; to clear them, find `hist:*` keys whose `TTL` is `-1` (for example with `redis-cli --scan --pattern 'hist:*'`) and give each one an expiry with `EXPIRE <key> 7776000` (90 days) or delete it. Budget roughly 2 KB per post; a 3000-post account is about 6 MB.
 
 ## Deploying the fast stack
 
