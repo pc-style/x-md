@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 // Two bases: the smallest pool that can hedge, and the one where the rotation
 // comes straight back to the base already asked once the other is cooling.
 process.env.FXTWITTER_BASE_URL = 'https://fx-a.example,https://fx-b.example'
-const { FX_CONNECTIONS_HEDGE_MS, FX_STATUS_HEDGE_MS, fetchFxStatus, fetchFxConnections, fetchFxConversationReplies, fetchFxProfileStatuses, resetFxPool, searchFxStatuses } = await import('./fxtwitter.js')
+const { FX_CONNECTIONS_HEDGE_MS, FX_STATUS_HEDGE_MS, fetchFxStatus, fetchFxThread, fetchFxConnections, fetchFxConversationReplies, fetchFxProfileStatuses, resetFxPool, searchFxStatuses } = await import('./fxtwitter.js')
 
 const users = (prefix: string) => ({ code: 200, results: Array.from({ length: 3 }, (_, i) => ({ screen_name: `${prefix}${i + 1}` })), cursor: { bottom: 'next' } })
 const slowResponse = (body: unknown, delayMs: number) => new Promise<Response>((resolve) => {
@@ -16,15 +16,18 @@ afterEach(() => {
   resetFxPool()
 })
 
-test('a slow status read is cancelled when another base answers', async () => {
+test.each([
+  ['status', fetchFxStatus, { id: '20' }],
+  ['thread', fetchFxThread, [{ id: '20' }]],
+] as const)('a slow %s read is cancelled when another base answers', async (_kind, read, expected) => {
   vi.useFakeTimers()
   const fetcher = vi.fn<(_url: string, init: RequestInit) => Promise<Response>>().mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
     init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
   })).mockResolvedValueOnce(Response.json({ code: 200, tweet: { id: '20' } }))
   vi.stubGlobal('fetch', fetcher)
-  const pending = fetchFxStatus('20')
+  const pending = read('20')
   await vi.advanceTimersByTimeAsync(FX_STATUS_HEDGE_MS)
-  await expect(pending).resolves.toMatchObject({ id: '20' })
+  await expect(pending).resolves.toMatchObject(expected)
   expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual(['fx-a.example', 'fx-b.example'])
   expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(true)
 })

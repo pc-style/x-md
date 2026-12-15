@@ -295,6 +295,15 @@ export function retryAfterSeconds(header: string | null): number | undefined {
   return Math.max(1, Math.ceil((at - Date.now()) / 1000))
 }
 
+class FxResponseError extends ConvertError {
+  readonly upstreamStatus: number
+
+  constructor(upstreamStatus: number, message: string, code: string, retryAfter?: number) {
+    super(502, message, code, retryAfter)
+    this.upstreamStatus = upstreamStatus
+  }
+}
+
 async function fxFetchJson<T>(
   path: string,
   signal?: AbortSignal,
@@ -338,7 +347,10 @@ async function fxFetchJson<T>(
   if (response.status >= 500) throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', retryAfterSeconds(response.headers.get('retry-after')) ?? 30)
   let data: FxApiResponse
   try { data = await response.json() as FxApiResponse } catch {
-    throw new ConvertError(502, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
+    throw new FxResponseError(response.status, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new FxResponseError(response.status, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
   }
 
   if (data.message === 'PRIVATE_TWEET') {
@@ -359,8 +371,8 @@ async function fxFetchJson<T>(
   }
 
   if (!response.ok || (data.code && data.code >= 400)) {
-    throw new ConvertError(
-      502,
+    throw new FxResponseError(
+      response.ok ? data.code ?? response.status : response.status,
       `FxTwitter API error: ${data.message ?? response.status}.`,
       'fxtwitter_error',
     )
@@ -689,15 +701,14 @@ function isBrowseFailure(error: unknown): boolean {
 async function hedged<T>(
   attempt: (base: string, signal: AbortSignal) => Promise<T>,
   delayMs: number,
-  options: { allowStandby?: boolean } = {},
+  postError?: (first: string, primaryError: unknown, backupError?: unknown) => unknown,
 ): Promise<T> {
-  const allowStandby = options.allowStandby ?? true
-  const first = pickFxBase()
-  if (FX_BASES.length < 2 && !(allowStandby && browseFallback)) {
+  const first = (postError ? pickFxBaseAvoiding([], browseFallback) : undefined) ?? pickFxBase()
+  if (FX_BASES.length < 2 && !browseFallback) {
     return attempt(first, new AbortController().signal)
   }
   return new Promise<T>((resolve, reject) => {
-    const failures: unknown[] = []
+    const failures = new Map<string, unknown>()
     const controllers = new Map<string, AbortController>()
     let started = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -708,13 +719,13 @@ async function hedged<T>(
         if (b !== winnerBase && !ctrl.signal.aborted) ctrl.abort(UPSTREAM_CANCELLED)
       }
     }
-    const canFailover = (error: unknown) => allowStandby ? isBrowseFailure(error) : isFxBaseFailure(error)
+    const canFailover = postError ? isFxPostReadFailure : isBrowseFailure
     const hedge = () => {
       timer = undefined
-      if (settled || asked.length >= FX_PROFILE_TRIES) return
+      if (settled || asked.length >= (postError ? 2 : FX_PROFILE_TRIES)) return
       // A slow primary can race another primary. Only failures justify standby traffic.
-      const standbyForFailure = allowStandby && failures.length ? browseFallback : undefined
-      const other = allowStandby && confirmedProfileMiss(failures)
+      const standbyForFailure = failures.size ? browseFallback : undefined
+      const other = !postError && confirmedProfileMiss([...failures.values()])
         ? availableStandby(asked)
         : pickFxBaseAvoiding(asked, standbyForFailure)
       if (other) {
@@ -743,19 +754,20 @@ async function hedged<T>(
             reject(error)
             return
           }
-          failures.push(error)
+          failures.set(base, error)
           if (timer) {
             clearTimeout(timer)
             // The first base failed in a way another base may not: ask it now.
             if (canFailover(error)) hedge()
             else timer = undefined
-          } else if (failures.length === started && canFailover(error)) {
+          } else if (failures.size === started && canFailover(error)) {
             // Every base asked so far failed on its own account: try one more.
             hedge()
           }
-          if (failures.length === started) {
+          if (failures.size === started) {
             settled = true
-            reject(confirmedProfileMiss(failures) ?? failures[0])
+            if (postError) reject(postError(first, failures.get(first), failures.get(asked[1])))
+            else reject(confirmedProfileMiss([...failures.values()]) ?? failures.values().next().value)
           }
         },
       )
@@ -777,22 +789,52 @@ export async function fetchFxConnections(
   return { results: data.results ?? [], cursor: data.cursor }
 }
 
-async function fxFetchPooled(path: string): Promise<FxApiResponse> {
-  if (FX_BASES.length < 2) return fxFetchJson<FxApiResponse>(path)
-  return hedged(
-    (base, hedgeSignal) => fxFetchJson<FxApiResponse>(path, hedgeSignal, base),
-    FX_STATUS_HEDGE_MS,
-    { allowStandby: false },
+class FxPostPayloadMissingError extends ConvertError {
+  constructor() {
+    super(404, 'Post not found.', 'not_found')
+  }
+}
+
+function isFxPostReadFailure(error: unknown): boolean {
+  if (error instanceof FxResponseError) {
+    const status = error.upstreamStatus
+    return status === 404 || status === 408 || status === 429 || status >= 500 ||
+      (status >= 200 && status < 300 && error.code === 'partial_upstream_failure')
+  }
+  return error instanceof ConvertError && (
+    error.code === 'fxtwitter_network' ||
+    error.code === 'upstream_unavailable' ||
+    error.code === 'upstream_rate_limited' ||
+    error.code === 'not_found'
   )
 }
 
-export async function fetchFxStatus(id: string): Promise<FxTweet> {
-  const data = await fxFetchPooled(`2/status/${encodeURIComponent(id)}`)
-  const tweet = pickTweet(data)
-  if (!tweet) {
-    throw new ConvertError(404, 'Post not found.', 'not_found')
+async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T | undefined, knownParent = false): Promise<T> {
+  const read = async (base: string, signal: AbortSignal) => {
+    const post = getPost(await fxFetchJson<FxApiResponse>(path, signal, base))
+    if (post === undefined) throw new FxPostPayloadMissingError()
+    return post
   }
-  return tweet
+  return hedged(read, FX_STATUS_HEDGE_MS, (first, error, backupError) => {
+    if (backupError === undefined) {
+      if (knownParent && error instanceof ConvertError && error.code === 'not_found' &&
+        (browseFallback || FX_BASES.some((base) => base !== first))) {
+        return new ConvertError(503, 'Another FxTwitter base could not confirm that the parent is missing. Retry shortly.', 'upstream_unavailable', 30)
+      }
+      return error
+    }
+    if (!isFxPostReadFailure(error)) return error
+    if (path.startsWith('2/thread/') && error instanceof FxPostPayloadMissingError &&
+      isFxPostReadFailure(backupError)) return error
+    // A miss must not hide an earlier outage.
+    if (backupError instanceof ConvertError && backupError.code === 'not_found' &&
+      error instanceof ConvertError && error.code !== 'not_found') return error
+    return backupError
+  })
+}
+
+export async function fetchFxStatus(id: string, knownParent = false): Promise<FxTweet> {
+  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet, knownParent)
 }
 
 /** The known parent could not be fetched; retry rather than drop the context. */
@@ -831,7 +873,7 @@ export async function fetchFxConversationChain(
 
     const hasContext = walked.length > 0
     try {
-      const tweet = await fetchFxStatus(currentId)
+      const tweet = await fetchFxStatus(currentId, walked.length > 0)
       walked.push(tweet)
       if (!matchesStatus(tweet, currentId)) {
         throw new ConvertError(502, 'Provider did not return the requested parent post.', 'fxtwitter_mismatched_post')
@@ -853,13 +895,17 @@ export async function fetchFxConversationChain(
 }
 
 export async function fetchFxThread(id: string): Promise<FxTweet[]> {
-  const data = await fxFetchPooled(`2/thread/${encodeURIComponent(id)}`)
-  if (data.thread?.length) {
-    return data.thread.map(normalizeTweet)
+  try {
+    return await readFxPost(`2/thread/${encodeURIComponent(id)}`, (data) => {
+      if (Array.isArray(data.thread) && data.thread.length > 0) return data.thread.map(normalizeTweet)
+      // The thread endpoint also returns the focal status when no thread is available.
+      const tweet = pickTweet(data)
+      return tweet?.id === id ? [tweet] : undefined
+    })
+  } catch (error) {
+    if (!(error instanceof FxPostPayloadMissingError)) throw error
+    return [await fetchFxStatus(id)]
   }
-  // The thread endpoint also returns the focal status when no thread is available.
-  const tweet = pickTweet(data)
-  return [tweet?.id === id ? tweet : await fetchFxStatus(id)]
 }
 
 export type FxReplyRanking = 'likes' | 'recency'
