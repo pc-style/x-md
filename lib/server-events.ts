@@ -3,15 +3,24 @@ import { randomUUID } from 'node:crypto'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { waitUntil } from '@vercel/functions'
 import { wantsJson } from './http.js'
+import type { CacheStatus } from './cache.js'
 import type { FxTweet, FxMediaItem } from './fxtwitter.js'
+import type { FetchSource } from './tweet-fetch.js'
 
 type Properties = Record<string, string | number | boolean | null>
 type Provider = 'fxtwitter' | 'syndication' | 'contextdev' | 'firecrawl' | 'xsearch'
+interface MarkdownConversion {
+  stage: 'request' | 'validation' | 'fetch' | 'render' | 'complete'
+  source?: FetchSource
+  cache?: CacheStatus
+}
+
 interface Context {
   route: string
   endpoint: string
   resultCount: number
   media?: Properties
+  markdownConversion?: MarkdownConversion
   /** Events wait here until the response finishes, then leave in one batch call. */
   queue: ServerEvent[]
   flushed: boolean
@@ -98,6 +107,26 @@ function capture(event: string, properties: Properties, state = context.getStore
   // Work that outlives the response still reports, just in its own call.
   if (state.flushed) state.pending.push(sendServerEvents([queued]))
   else state.queue.push(queued)
+}
+
+export function trackMarkdownConversion(): MarkdownConversion {
+  const conversion: MarkdownConversion = { stage: 'request' }
+  const state = context.getStore()
+  if (state) state.markdownConversion = conversion
+  return conversion
+}
+
+function captureMarkdownConversion(state: Context, req: VercelRequest, status: number | null): void {
+  const conversion = state.markdownConversion
+  if (!conversion) return
+  const { stage, source, cache } = conversion
+  capture('markdown_conversion_completed', {
+    route: 'convert',
+    outcome: status !== 200 || stage !== 'complete' ? 'error' : source === 'fxtwitter' ? 'full' : 'degraded',
+    stage, source: source ?? null, cache: cache ?? null, status,
+    origin_backend: 'vercel',
+    edge_hint: req.headers['cf-ray'] ? 'cloudflare' : null,
+  }, state)
 }
 
 /**
@@ -265,9 +294,14 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
         capture('oEmbed_requested', { requester_bot: bot, format: param('format') === 'xml' ? 'xml' : 'json' })
       }
       waitUntil(new Promise<void>(resolve => {
-        const close = () => { res.off('finish', finish); void flush(state).then(() => resolve()) }
+        const close = () => {
+          res.off('finish', finish)
+          captureMarkdownConversion(state, req, null)
+          void flush(state).then(() => resolve())
+        }
         const finish = () => {
           res.off('close', close)
+          captureMarkdownConversion(state, req, res.statusCode)
           if (aggregate && resource) capture('batch_browse_called', { resource, format, result_count: state.resultCount, has_cursor: Boolean(param('cursor')) }, state)
           if (state.route === 'search') {
             const feed = param('feed').toLowerCase()

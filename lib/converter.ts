@@ -32,7 +32,10 @@ export interface ConvertInput {
 export interface ConvertOptions {
   /** The handler's verdict; the cache lookup runs while it is pending, and a denial throws. */
   admission?: Promise<boolean>
+  onProgress?: (progress: ConvertProgress) => void
 }
+
+export type ConvertProgress = { stage: 'validation' | 'fetch' } | { stage: 'render'; source: FetchSource; cache: CacheStatus }
 
 export interface ConvertSuccess {
   body: string
@@ -266,6 +269,7 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
   const context = parseContext(input.context)
   const replies = parseReplies(input.replies)
   const { canonicalUrl, handle, id } = resolveTarget(input)
+  options.onProgress?.({ stage: 'fetch' })
 
   const cacheKey = buildCacheKey({
     v: 7,
@@ -295,6 +299,7 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
     return snapshot
   }, undefined, undefined, { admission: admitted, defer: waitUntil })
 
+  options.onProgress?.({ stage: 'render', source: value.source, cache: status })
   return { ...renderSnapshot(value, format, thread, userinfo, canonicalUrl, id, compact), cache: status }
 }
 
