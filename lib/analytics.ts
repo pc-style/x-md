@@ -1,5 +1,5 @@
 import { SAMPLE_RATE, notedErrorCode, notedErrorType, onResponseEnd, requestBatch, serverEvent } from './server-events.js'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { clientIp } from './ratelimit.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { waitUntil } from '@vercel/functions'
@@ -9,6 +9,7 @@ type Endpoint = 'convert' | 'browse' | 'import' | 'oembed' | 'mcp' | 'index' | '
 /** Only a verified, internal key ID may be assigned here. Never a bearer token. */
 interface RequestIdentity {
   keyId?: string
+  tool?: { name: string; server: string; version: string; protocol: string; error?: 'validation' | 'Error' | 'internal' | 'rate_limited' }
 }
 
 /**
@@ -45,6 +46,7 @@ export function trackRequest(
   if (sampled && Math.random() >= SAMPLE_RATE) return identity
 
   const started = performance.now()
+  const startedAt = Date.now()
   const send = requestBatch()
   const route = endpoint === 'browse' && ['profile', 'search', 'followers', 'following'].includes(String(resource))
     ? String(resource) : endpoint
@@ -75,16 +77,34 @@ export function trackRequest(
       const keyId = auth === 'valid' && identity.keyId
         ? `key:${createHmac('sha256', token!).update(identity.keyId).digest('hex')}`
         : null
+      const source = res.getHeader('X-Source')
       const batch = [serverEvent('request_completed', {
         route, method: method ?? 'OTHER', status, duration_ms, cache, access, key_status: auth,
+        ...(typeof source === 'string' && ['fxtwitter', 'syndication', 'contextdev', 'firecrawl', 'xsearch'].includes(source) ? { source } : {}),
         // A property, not the person: counts unique callers without building profiles.
         caller_id: keyId ?? dailyCallerId(req),
         degraded: res.getHeader('X-Search-Degraded') === 'true',
         ...(sampled ? { sample_rate: SAMPLE_RATE } : {}),
-      }, keyId ?? 'anonymous')]
+      }, keyId ?? 'x-md:public')]
       if (status >= 400 && !sampled) batch.push(serverEvent('request_failed', {
         route, status, error_type: notedErrorType(res, status), error_code: notedErrorCode(res), duration_ms, access, key_status: auth,
       }))
+      const tool = identity.tool
+      if (tool) {
+        // Stateless MCP: per-call UUIDv7, never a client ID, IP or key. Keep the
+        // random UUID's variant and 74 random bits after the time and version.
+        const time = startedAt.toString(16).padStart(12, '0')
+        const session = `ses_${time.slice(0, 8)}-${time.slice(8)}-7${randomUUID().slice(15)}`
+        const call = serverEvent('$mcp_tool_call', {
+          $session_id: session, $mcp_source: 'posthog_mcp_analytics', $mcp_tool_name: tool.name,
+          $mcp_resource_name: tool.name,
+          $mcp_server_name: tool.server, $mcp_server_version: tool.version, $mcp_protocol_version: tool.protocol,
+          $mcp_duration_ms: duration_ms, $mcp_is_error: Boolean(tool.error),
+          ...(tool.error ? { $mcp_error_type: tool.error } : {}),
+        }, session)
+        call.timestamp = new Date(startedAt).toISOString()
+        batch.push(call)
+      }
       void send(batch).finally(resolve)
     }
     onResponseEnd(res, onFinish, resolve)

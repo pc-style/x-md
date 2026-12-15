@@ -58,7 +58,8 @@ describe('production request analytics', () => {
     expect(event.properties).toEqual({
       route: 'search', method: 'GET', status: 429, duration_ms: expect.any(Number),
       cache: 'bypass', access: 'public', key_status: 'anonymous', degraded: true, caller_id: null,
-      environment: 'production', $process_person_profile: false, $geoip_disable: true, $ip: null,
+      environment: 'production', $lib: 'x-md-server', runtime: 'vercel',
+      $process_person_profile: false, $geoip_disable: true, $ip: null,
     })
     const serialized = JSON.stringify(event)
     for (const secret of ['private-search', 'private-token', '192.0.2.55']) expect(serialized).not.toContain(secret)
@@ -117,7 +118,7 @@ describe('production request analytics', () => {
     }
     expect(ids[0]).toMatch(/^key:[a-f0-9]{64}$/)
     expect(ids[0]).toBe(ids[1])
-    expect(ids.slice(2)).toEqual(['anonymous', 'anonymous', 'anonymous', 'anonymous'])
+    expect(ids.slice(2)).toEqual(Array(4).fill('x-md:public'))
   })
 
   test('counts anonymous callers per day by a salted IP hash that never contains the IP', async () => {

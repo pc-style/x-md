@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubEnv('X_MD_REQUIRE_API_KEY', '')
   vi.stubEnv('VERCEL_ENV', env.VERCEL_ENV)
+  vi.stubEnv('XMD_WORKER', '1')
   vi.stubEnv('POSTHOG_HOST', env.POSTHOG_HOST)
   vi.stubEnv('POSTHOG_PROJECT_TOKEN', env.POSTHOG_PROJECT_TOKEN)
   vi.stubGlobal('caches', { open: open.mockResolvedValue({ match, put }) })
@@ -79,6 +80,7 @@ test('serves a Markdown HIT without waiting for its one conversion event', async
       properties: {
         route: 'convert', outcome: 'full', stage: 'complete', cache: 'hit', source: 'fxtwitter',
         status: 200, origin_backend: 'cloudflare', edge_hit: true, edge_hint: 'cloudflare', environment: 'production',
+        $lib: 'x-md-server', runtime: 'worker',
         $process_person_profile: false, $geoip_disable: true, $ip: null,
       },
     }],

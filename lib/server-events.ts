@@ -21,6 +21,7 @@ interface Context {
   route: string
   endpoint: string
   resultCount: number
+  completion: Properties
   media?: Properties
   markdownConversion?: MarkdownConversion
   /** Events wait here until the response finishes, then leave in one batch call. */
@@ -52,7 +53,10 @@ export async function sendServerEvents(batch: ServerEvent[]): Promise<void> {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000),
       body: JSON.stringify({ api_key: token, batch: batch.map(({ event, properties, timestamp, distinct_id = 'server' }) => ({
         event, uuid: randomUUID(), distinct_id, timestamp,
-        properties: { ...properties, environment: 'production', $process_person_profile: false, $geoip_disable: true, $ip: null },
+        properties: {
+          ...properties, environment: 'production', $lib: 'x-md-server', runtime: process.env.XMD_WORKER === '1' ? 'worker' : 'vercel',
+          $process_person_profile: false, $geoip_disable: true, $ip: null,
+        },
       })) }),
     })
     if (!response.ok) console.warn('[analytics] PostHog rejected an event')
@@ -165,6 +169,8 @@ export function requestBatch(): (events: ServerEvent[]) => Promise<void> {
   const state = context.getStore()
   return events => {
     if (!state || state.flushed) return sendServerEvents(events)
+    const completed = events.find(event => event.event === 'request_completed')
+    if (completed) Object.assign(completed.properties, state.completion)
     state.queue.push(...events)
     return Promise.resolve()
   }
@@ -193,7 +199,7 @@ export function trackCache(hit: boolean): void {
  */
 export function trackRateLimit(limit_type: 'ip' | 'key' | 'global', policy: string): void {
   const state = context.getStore()
-  if (state) capture('rate_limit_applied', { route: state.route, limit_type, policy })
+  if (state) Object.assign(state.completion, { limit_type, policy })
 }
 
 export function trackFallback(primary_provider: Provider, fallback_provider: Provider, reason: 'primary_timeout' | 'primary_error' | 'primary_empty' | 'primary_unavailable'): void {
@@ -301,7 +307,7 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
     const aggregate = handlerKind === 'browse' && (req.url ?? '').split('?')[0] === '/api/browse' && param('via') !== 'route'
     const endpoint = handlerKind === 'convert' ? (param('handle') && param('id') ? 'status_convert' : 'generic_convert')
       : handlerKind === 'oembed' ? 'oembed' : handlerKind === 'import' ? 'profile_import' : aggregate || !resource ? 'api_browse' : `${resource}_browse`
-    const state: Context = { route: handlerKind === 'browse' && resource ? resource : handlerKind, endpoint, resultCount: 0, queue: [], flushed: false, pending: [], failures: new Map() }
+    const state: Context = { route: handlerKind === 'browse' && resource ? resource : handlerKind, endpoint, resultCount: 0, completion: { endpoint }, queue: [], flushed: false, pending: [], failures: new Map() }
     // Imports have no Markdown representation: json unless ndjson was asked for.
     const format = handlerKind === 'import' ? (param('format') === 'ndjson' ? 'ndjson' : 'json') : handlerKind === 'oembed' || wantsJson(param('format'), String(req.headers.accept ?? '')) ? 'json' : param('format') === 'obsidian' && handlerKind === 'convert' ? 'obsidian' : 'markdown'
     return context.run(state, () => {
@@ -330,9 +336,14 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
           if (aggregate && resource) capture('batch_browse_called', { resource, format, result_count: state.resultCount, has_cursor: Boolean(param('cursor')) }, state)
           if (state.route === 'search') {
             const feed = param('feed').toLowerCase()
-            capture('search_executed', { feed_type: feed === 'media' ? 'photos' : ['latest', 'top', 'photos', 'videos', 'users'].includes(feed) ? feed : 'latest', has_query: Boolean(param('q').trim()), result_count: state.resultCount }, state)
+            Object.assign(state.completion, { feed_type: feed === 'media' ? 'photos' : ['latest', 'top', 'photos', 'videos', 'users'].includes(feed) ? feed : 'latest', has_query: Boolean(param('q').trim()) })
           }
-          if (res.statusCode < 400 && req.method !== 'HEAD' && state.media) capture('media_resolved', { ...state.media, route: state.route }, state)
+          if (handlerKind === 'browse' || handlerKind === 'convert') {
+            const type = String(res.getHeader('Content-Type')).split(';')[0]
+            state.completion.format = type === 'text/html' ? 'html' : type === 'application/json' ? 'json' : format
+            state.completion.result_count = state.resultCount
+            if (res.statusCode < 400 && req.method !== 'HEAD') Object.assign(state.completion, state.media)
+          }
           // After the other finish listeners, so trackRequest's events join this batch.
           queueMicrotask(() => void flush(state).then(() => resolve()))
         }
