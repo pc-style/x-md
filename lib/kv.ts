@@ -11,7 +11,7 @@ import { redisConfig, redisConfigured, redisPipeline, type RedisCommand, type Re
 export interface Kv {
   get(key: string): Promise<string | null>
   mget(keys: string[]): Promise<(string | null)[]>
-  set(key: string, value: string): Promise<void>
+  set(key: string, value: string, ttlMs?: number): Promise<void>
   del(key: string): Promise<void>
   sadd(key: string, member: string): Promise<void>
   srem(key: string, member: string): Promise<void>
@@ -32,8 +32,8 @@ function redisKv(config: RedisConfig): Kv {
       if (keys.length === 0) return []
       return ((await command<(string | null)[]>(['MGET', ...keys])) ?? []).map((v) => v ?? null)
     },
-    async set(key, value) {
-      await command(['SET', key, value])
+    async set(key, value, ttlMs) {
+      await command(ttlMs === undefined ? ['SET', key, value] : ['SET', key, value, 'PX', ttlMs])
     },
     async del(key) {
       await command(['DEL', key])
@@ -51,17 +51,23 @@ function redisKv(config: RedisConfig): Kv {
 }
 
 function memoryKv(): Kv {
-  const strings = new Map<string, string>()
+  const strings = new Map<string, { value: string; expires: number }>()
   const sets = new Map<string, Set<string>>()
+  function read(key: string) {
+    const entry = strings.get(key)
+    if (entry && entry.expires > Date.now()) return entry.value
+    strings.delete(key)
+    return null
+  }
   return {
     async get(key) {
-      return strings.get(key) ?? null
+      return read(key)
     },
     async mget(keys) {
-      return keys.map((key) => strings.get(key) ?? null)
+      return keys.map(read)
     },
-    async set(key, value) {
-      strings.set(key, value)
+    async set(key, value, ttlMs = Infinity) {
+      strings.set(key, { value, expires: Date.now() + ttlMs })
     },
     async del(key) {
       strings.delete(key)

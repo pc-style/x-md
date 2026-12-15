@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { buildCacheKey, getCached, resetMemoryCache, setCached, withCache } from './cache.js'
+import { buildCacheKey, getCached, getStale, resetMemoryCache, setCached, withCache } from './cache.js'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -62,6 +62,24 @@ test('a fresh instance reads a value another instance stored in the shared cache
   resetMemoryCache()
   const hit = await getCached<{ markdown: string }>('k')
   expect(hit).toEqual({ value: { markdown: 'hello' }, status: 'hit' })
+})
+
+test('a cold instance can recover an expired page without treating it as fresh or querying Redis twice', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.stubEnv('KV_REST_API_URL', 'https://kv.example')
+  vi.stubEnv('KV_REST_API_TOKEN', 'tok')
+  const redis = fakeRedis()
+  vi.stubGlobal('fetch', redis.fetch)
+  const storedAt = Date.now()
+  await setCached('page', 'cached', 600_000, 3600_000)
+  expect(JSON.parse(String(redis.fetch.mock.calls[0]![1].body))[0].slice(-2)).toEqual(['EX', 3600])
+  resetMemoryCache()
+  vi.setSystemTime(storedAt + 600_000)
+  await expect(withCache('page', false, async () => { throw new Error('offline') })).rejects.toThrow('offline')
+  expect(getStale('page')).toEqual({ value: 'cached', storedAt })
+  expect(redis.fetch).toHaveBeenCalledTimes(2)
+  vi.setSystemTime(storedAt + 3600_000)
+  expect(getStale('page')).toBeUndefined()
 })
 
 test('withCache runs the origin once across two isolated instances', async () => {

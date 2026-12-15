@@ -43,6 +43,7 @@ Every route answers in both forms, on both surfaces: the permalink routes (`/{ha
 | `source` | Provider that served the result |
 | `cache` | Application cache status |
 | `degraded` | `true` when search uses web-indexed snippets |
+| `staleAt` | Original fetch time when search returns an expired page during an outage |
 
 Not every field is present on every route. Profile and post metadata can also be absent when upstream data is incomplete.
 
@@ -60,6 +61,7 @@ Failures are [RFC 9457 problem documents](/errors), not HTML: `application/probl
 | --- | --- |
 | `X-Source` | Provider used for this response |
 | `X-Cache` | Application cache status |
+| `X-Search-Stale-At` | Original fetch time for expired search results |
 | `X-Result-Count` | Number of items in a browse response |
 | `X-Search-Degraded` | `true` for web-indexed search fallback |
 | `RateLimit-Policy` | The quotas that apply to this route, as `"name";q=<quota>;w=<window>` |

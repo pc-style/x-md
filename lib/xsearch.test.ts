@@ -15,7 +15,8 @@ import { ApiError, AuthenticationError, type Tweet } from '@the-convocation/twit
 import { createApiKey, touchApiKey } from './apikeys.js'
 import { resetKv } from './kv.js'
 import { resetPool } from './pool.js'
-import { resetRateLimits } from './ratelimit.js'
+import { ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
+import { peekRateLimit, resetRateLimits } from './ratelimit.js'
 import { defaultKeyLimitPer15m, healthyAccountCount, poolCapacityPer15m, resetXSessions, searchRateModel, searchXStatuses, searchXUsers, tweetToFx, xsearchConfigured } from './xsearch.js'
 
 const sessions = [
@@ -84,6 +85,34 @@ describe('searchXStatuses', () => {
     expect(fetchSearchTweets).toHaveBeenCalledTimes(1)
     await expect(searchXStatuses('q', 'latest')).rejects.toMatchObject({ code: 'search_unavailable' })
     expect(fetchSearchTweets).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([[403, 3600_000], [429, 900_000], [502, 30_000]])('shares HTTP %i cooldowns across cold starts until expiry', async (status, ttl) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const pool = sessions.slice(0, 1)
+    resetXSessions(pool)
+    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status }), {})).mockResolvedValue({ tweets: [] })
+    await expect(searchXStatuses('q', 'latest')).rejects.toMatchObject({ status: 503 })
+    resetXSessions(pool)
+    vi.setSystemTime(Date.now() + ttl - 1)
+    await expect(searchXStatuses('q', 'latest')).rejects.toMatchObject({ status: 503 })
+    expect(healthyAccountCount()).toBe(0)
+    expect(searchRateModel().activeAccounts).toBe(status === 403 ? 0 : 1)
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(Date.now() + 1)
+    await searchXStatuses('q', 'latest')
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(2)
+  })
+
+  test('refunds failed public and keyed searches, but counts every upstream attempt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-07T12:00:00Z'))
+    fetchSearchTweets.mockRejectedValue(new Error('timeout'))
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'ip')).rejects.toMatchObject({ status: 503 })
+    vi.setSystemTime(Date.now() + 30_000)
+    await expect(searchXStatuses('q', 'latest', undefined, 20, { kind: 'key', id: 'k', limit: 1 })).rejects.toMatchObject({ status: 503 })
+    const counters = [accountIpKey('ip'), ACCOUNT_PUBLIC_COUNTER, accountKeyKey('k'), 'xsearch:session:a', 'xsearch:session:b']
+    expect((await peekRateLimit(counters, ACCOUNT_WINDOW_SEC)).current).toEqual([0, 0, 0, 2, 2])
   })
 
   test('stops calling X once the per-session budget (40 per 15 min, 2 sessions) is spent', async () => {

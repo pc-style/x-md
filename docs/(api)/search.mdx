@@ -63,7 +63,7 @@ Feed names are case-insensitive. `media` is an alias for `photos`; unknown value
 
 | Parameter | Default | Behavior |
 | --- | --- | --- |
-| `require_live` | `false` | `true` returns 503 when live search is unavailable instead of substituting web snippets. Use it for circle scoring. |
+| `require_live` | `false` | `true` rejects expired results and web snippets. Fresh cache hits still work. |
 | `q` | Required | Nonempty search query. |
 | `feed` | `latest` | One of the five feeds above. |
 | `limit` | `20` | Results per response, maximum **100** on `latest` and `top`. Feeds served by own accounts (`photos`, `videos`, `users`, or a fallback when the primary provider is down) answer at most 20 per request and report that in `limit`. |
@@ -92,7 +92,9 @@ for (const user of users) console.log(user.screen_name, user.name)
 
 ## Availability and limits
 
-Search is the one route with a tight allowance: **5 uncached requests per minute per IP** (`search-ip`), plus **10 account-backed lookups per IP per 15-minute window** (`account-ip`) for Photos, Videos, Users, and the Latest/Top live fallback. Issued keys instead have a burst allowance of 30 uncached requests per minute and their own account-backed allowance shown in `RateLimit-Policy`; scripted or sustained search should use one ([how to ask for a key](https://mdfromx.com/auth.md)). Cache hits do not spend search quota, but still use the general API allowance. Each page of a numbered page walk counts as one request; a cursor costs one.
+Each IP gets **5 uncached searches per minute** (`search-ip`) and **10 account-backed lookups per 15 minutes** (`account-ip`) for Photos, Videos, Users, and the Latest/Top live fallback. [API keys](https://mdfromx.com/auth.md) get 30 uncached searches per minute and a separate account-backed allowance shown in `RateLimit-Policy`.
+
+Fresh cache hits count only toward the general API limit. Failed lookups still count toward the per-minute limit, but we refund the account-backed charge. A numbered page costs one lookup per page we visit. A cursor costs one.
 
 Every response reports what is left in its `RateLimit` headers, so a client can pace itself rather than discover the limit:
 
@@ -104,9 +106,11 @@ RateLimit-Remaining: 5
 A rejected request is `429` with `Retry-After` in seconds and a `rate_limited` problem document. [Full limit and header reference](/reliability#rate-limits).
 
 :::warning
-When live search is unavailable, Latest and Top may return web-indexed snippets. These responses include `X-Search-Degraded: true` and a note in the Markdown. Their ordering, coverage, and text can differ from live results, and they do not paginate.
+During an outage or when shared capacity runs out, any feed may return a cached page less than an hour old. Check `staleAt` or `X-Search-Stale-At` for the original fetch time.
 
-Photos, Videos, and Users return `503` when their live source is unavailable. They never substitute unfiltered web snippets.
+Only Latest and Top can return web snippets (`X-Search-Degraded: true`). Snippets may be incomplete and have no next page.
+
+Set `require_live=true` to reject both fallbacks.
 :::
 
 See [errors, limits, and caching](/reliability) and the [error catalogue](/errors).

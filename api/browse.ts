@@ -109,8 +109,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const result = await pending
-    // A cache hit spends no search quota, so the earlier report still holds.
-    if (scope === 'search' && result.cache !== 'hit') applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
+    // A stale hit still passed through the burst gate before the live lookup failed.
+    if (scope === 'search' && (result.cache !== 'hit' || result.staleAt)) applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
     trackResult(result)
     const response = browseResponse(result, wantsJson(param('format'), accept))
     for (const [key, header] of Object.entries(response.headers)) res.setHeader(key, header)

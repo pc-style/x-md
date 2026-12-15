@@ -199,7 +199,7 @@ describe('browse', () => {
     expect(response.headers).toMatchObject({
       Vary: 'Accept',
       'Cache-Control': 'public, max-age=300',
-      'Vercel-CDN-Cache-Control': 'public, s-maxage=300',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=600',
     })
     expect(response.headers['X-Source']).toBe('fxtwitter')
     expect(response.headers['X-Result-Count']).toBe('1')
@@ -493,6 +493,37 @@ describe('cache lookup and admission', () => {
     expect(await browse({ resource: 'search', q: 'X-MD', ip: '1.2.3.4' })).toMatchObject({ cache: 'miss' })
   })
 
+  test('only shared outages can serve matching expired search pages, without extending their lifetime', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+    vi.mocked(buildCacheKey).mockImplementation(realCache.buildCacheKey)
+    vi.mocked(xsearchConfigured).mockReturnValue(true)
+    vi.mocked(searchXStatuses).mockResolvedValue({ results: [post] })
+    const input = { resource: 'search', feed: 'photos', q: 'hello', ip: '1.2.3.4' }
+    await browse(input)
+    await browse({ ...input, require_live: true })
+    vi.setSystemTime(start + 600_000)
+    const shared = new SharedSearchCapacityError(429, 'pool full', 'rate_limited')
+    vi.mocked(searchXStatuses).mockRejectedValue(shared)
+    const result = await browse(input)
+    const staleAt = new Date(start).toISOString()
+    expect(result).toMatchObject({ staleAt, cache: 'hit', posts: [post] })
+    expect(result.markdown).toContain(`Showing cached results from ${staleAt}`)
+    expect(browseResponse(result, true).headers).toMatchObject({ 'X-Search-Stale-At': staleAt, 'Vercel-CDN-Cache-Control': 'no-store' })
+    for (const change of [{ q: 'different' }, { require_live: true }, { nocache: true }, { page: 2 }]) {
+      await expect(browse({ ...input, ...change })).rejects.toBe(shared)
+    }
+    const personal = new ConvertError(429, 'personal', 'rate_limited')
+    vi.mocked(searchXStatuses).mockRejectedValueOnce(personal)
+    await expect(browse(input)).rejects.toBe(personal)
+    const down = new ConvertError(503, 'down', 'search_unavailable')
+    vi.mocked(searchXStatuses).mockRejectedValue(down)
+    vi.setSystemTime(start + 3599_999)
+    expect(await browse(input)).toMatchObject({ staleAt })
+    vi.setSystemTime(start + 3600_000)
+    await expect(browse(input)).rejects.toBe(down)
+  })
+
   test('each resource keeps its own TTL in the app cache and at the CDN', async () => {
     const ttls: number[] = []
     vi.mocked(withCache).mockImplementation(async (_key, _nocache, fn, ttlFor) => {
@@ -513,7 +544,7 @@ describe('cache lookup and admission', () => {
     vi.mocked(vercelCacheControlHeader).mockImplementation(realCache.vercelCacheControlHeader)
     expect(results.map((result) => browseResponse(result, false).headers['Vercel-CDN-Cache-Control'])).toEqual([
       'public, s-maxage=1800, stale-while-revalidate=7200',
-      'public, s-maxage=600, stale-while-revalidate=2400',
+      'public, s-maxage=600',
       'public, s-maxage=21600, stale-while-revalidate=86400',
     ])
   })
@@ -544,7 +575,7 @@ describe('cache lookup and admission', () => {
     // Nothing was stored for the denied caller: an admitted request still goes to the provider.
     expect(await browse({ resource: 'search', q: 'hello', ip: '1.2.3.4' }, { admission: Promise.resolve(true) })).toMatchObject({ cache: 'miss', source: 'fxtwitter' })
     expect(searchFxStatuses).toHaveBeenCalledTimes(1)
-    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil })
+    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil, retainMs: 3600_000 })
   })
 
   test('a cached result still waits for admission and is withheld from a denied caller', async () => {

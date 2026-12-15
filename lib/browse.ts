@@ -19,6 +19,7 @@ const ACCOUNT_SEARCH_LIMIT = 20
 const MAX_PAGE = 10
 /** Degraded search results are re-checked quickly so recovery of the live source shows up. */
 const DEGRADED_TTL_MS = 60_000
+const SEARCH_RETENTION_MS = 3600_000
 /**
  * How long a served result is reused by the app cache and the CDN. Latest posts
  * and search move fast; follower lists change slowly and cost the most pages.
@@ -266,6 +267,8 @@ export interface BrowseResult {
   source: BrowseSource
   /** Set when a fallback source served the result instead of live X data. */
   degraded?: boolean
+  /** Original fetch time for an expired search served during an outage. */
+  staleAt?: string
   markdown: string
   cache: CacheStatus
 }
@@ -392,6 +395,7 @@ function renderMarkdown(input: BrowseInput, result: Omit<BrowseResult, 'markdown
     lines.push('## Latest posts', ...(result.posts ?? []).map((post) => postLine(post, full)))
   } else if (result.resource === 'search') {
     lines.push(`# X search: ${result.query}`, '')
+    if (result.staleAt) lines.push(`> Live search is unavailable. Showing cached results from ${result.staleAt}.`, '')
     if (result.degraded) lines.push(`> ${DEGRADED_NOTE}`, '')
     lines.push(...(result.users ?? []).map((user) => userLine(user, full)))
     lines.push(...(result.posts ?? []).map((post) => postLine(post, result.degraded ? false : full)))
@@ -586,7 +590,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     if (!allowed) throw new ConvertError(429, 'Too many requests from this address. Cached responses do not count against the allowance.', 'rate_limited')
   })
   admitted?.catch(() => undefined)
-  const [{ buildCacheKey, withCache }, { waitUntil }] = await Promise.all([import('./cache.js'), import('@vercel/functions')])
+  const [{ buildCacheKey, withCache, getStale }, { waitUntil }] = await Promise.all([import('./cache.js'), import('@vercel/functions')])
   const resource = input.resource as BrowseResource
   if (!['profile', 'search', 'followers', 'following', 'replies'].includes(resource)) {
     throw new ConvertError(400, 'Unsupported browse resource.', 'invalid_resource')
@@ -635,6 +639,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   const flightKey = resource === 'search'
     ? JSON.stringify([caller.kind, caller.kind === 'key' ? caller.id : caller.ip ?? ''])
     : undefined
+  const allowStale = search && !truthy(input.require_live) && !truthy(input.nocache)
   const cached = await withCache(
     key,
     truthy(input.nocache),
@@ -644,8 +649,15 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     // The in-process copy is stored at once; the shared write is best-effort
     // and nothing in this response depends on it, so the caller does not wait
     // out its round trip. waitUntil keeps the function alive until it lands.
-    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits },
-  )
+    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits, retainMs: allowStale ? SEARCH_RETENTION_MS : undefined },
+  ).catch((error: unknown) => {
+    const outage = error instanceof SharedSearchCapacityError || (error instanceof ConvertError && error.code === 'search_unavailable')
+    if (!allowStale || !outage) throw error
+    const stale = getStale<BrowsePayload>(key)
+    const value = stale?.value
+    if (!stale || !value || value.degraded || value.warnings?.length || !(value.posts?.length || value.users?.length)) throw error
+    return { value: { ...value, staleAt: new Date(stale.storedAt).toISOString() }, status: 'hit' as const }
+  })
   // The entry may have been filled by another spelling of the handle; echo this caller's.
   const base = cached.value.handle === undefined ? cached.value : { ...cached.value, handle: validHandle(input.handle) }
   return { ...base, markdown: renderMarkdown(input, base, truthy(input.full)), cache: cached.status }
@@ -661,11 +673,15 @@ export function browseResponse(result: BrowseResult, asJson: boolean): { status:
     'X-Result-Count': String(result.posts?.length ?? result.users?.length ?? 0),
   }
   if (result.degraded) headers['X-Search-Degraded'] = 'true'
-  if (result.cache !== 'bypass') {
+  if (result.staleAt) {
+    headers['X-Search-Stale-At'] = result.staleAt
+    headers['Cache-Control'] = 'no-store'
+    headers['Vercel-CDN-Cache-Control'] = 'no-store'
+  } else if (result.cache !== 'bypass') {
     headers['Cache-Control'] = cacheControlHeader()
-    headers['Vercel-CDN-Cache-Control'] = result.degraded || result.warnings?.length
-      ? vercelCacheControlHeader(DEGRADED_TTL_MS / 1000)
-      : vercelCacheControlHeader(BROWSE_TTL_MS[result.resource] / 1000)
+    const ttl = (result.degraded || result.warnings?.length ? DEGRADED_TTL_MS : BROWSE_TTL_MS[result.resource]) / 1000
+    // Only the application can label stale search results and honor require_live.
+    headers['Vercel-CDN-Cache-Control'] = result.resource === 'search' ? `public, s-maxage=${ttl}` : vercelCacheControlHeader(ttl)
   }
   return { status: 200, headers, body: asJson ? JSON.stringify(result) : result.markdown }
 }

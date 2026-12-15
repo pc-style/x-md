@@ -4063,7 +4063,7 @@
           {
             "name": "require_live",
             "in": "query",
-            "description": "Reject degraded web snippets with 503 instead of treating them as a mention timeline.",
+            "description": "Reject web snippets and expired cache entries. Fresh cached results are still eligible.",
             "required": false,
             "schema": {
               "type": "string",
@@ -4119,6 +4119,9 @@
               },
               "X-Search-Degraded": {
                 "$ref": "#/components/headers/XSearchDegraded"
+              },
+              "X-Search-Stale-At": {
+                "$ref": "#/components/headers/XSearchStaleAt"
               }
             },
             "content": {
@@ -7892,7 +7895,7 @@
           {
             "name": "require_live",
             "in": "query",
-            "description": "Reject degraded web snippets with 503 instead of treating them as a mention timeline.",
+            "description": "Reject web snippets and expired cache entries. Fresh cached results are still eligible.",
             "required": false,
             "schema": {
               "type": "string",
@@ -7948,6 +7951,9 @@
               },
               "X-Search-Degraded": {
                 "$ref": "#/components/headers/XSearchDegraded"
+              },
+              "X-Search-Stale-At": {
+                "$ref": "#/components/headers/XSearchStaleAt"
               }
             },
             "content": {
@@ -9654,6 +9660,9 @@
               "X-Search-Degraded": {
                 "$ref": "#/components/headers/XSearchDegraded"
               },
+              "X-Search-Stale-At": {
+                "$ref": "#/components/headers/XSearchStaleAt"
+              },
               "Deprecation": {
                 "$ref": "#/components/headers/Deprecation"
               },
@@ -10343,6 +10352,13 @@
         "schema": {
           "type": "string",
           "const": "true"
+        }
+      },
+      "XSearchStaleAt": {
+        "description": "Original fetch time when an outage caused search to serve expired results less than an hour old.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
         }
       },
       "Allow": {
@@ -11434,6 +11450,11 @@
           "degraded": {
             "type": "boolean",
             "description": "True when live X search was unavailable and web-indexed snippets were served instead: ordering and coverage differ, text may be truncated, metrics are missing, and there is no cursor."
+          },
+          "staleAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Original fetch time of expired search results served during an outage. Always less than an hour old."
           },
           "markdown": {
             "type": "string",
