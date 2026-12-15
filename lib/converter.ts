@@ -5,6 +5,7 @@ import {
   vercelCacheControlHeader,
   withCache,
 } from './cache.js'
+import { fallbackConversionCdnHeader, fallbackConversionTtlSeconds } from './cache-policy.js'
 import { waitUntil } from '@vercel/functions'
 import { ConvertError } from './errors.js'
 import { acceptedRepresentation } from './http.js'
@@ -297,7 +298,10 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
       renderSnapshot({ ...snapshot, tweets: [tweet] }, 'markdown', { mode: 'off', limit: 1 }, 'author', canonicalUrl, id, false)
     }
     return snapshot
-  }, undefined, undefined, { admission: admitted, defer: waitUntil })
+  }, ({ source }) => {
+    const seconds = fallbackConversionTtlSeconds(source)
+    return seconds === undefined ? undefined : seconds * 1000
+  }, undefined, { admission: admitted, defer: waitUntil })
 
   options.onProgress?.({ stage: 'render', source: value.source, cache: status })
   return { ...renderSnapshot(value, format, thread, userinfo, canonicalUrl, id, compact), cache: status }
@@ -350,7 +354,7 @@ export function markdownResponse(result: ConvertSuccess, asJson = false, asHtml 
 
   if (result.cache !== 'bypass') {
     sharedHeaders['Cache-Control'] = cacheControlHeader()
-    sharedHeaders['Vercel-CDN-Cache-Control'] = vercelCacheControlHeader()
+    sharedHeaders['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result.source) ?? vercelCacheControlHeader()
   } else {
     sharedHeaders['Cache-Control'] = 'no-store'
     sharedHeaders['Vercel-CDN-Cache-Control'] = 'no-store'

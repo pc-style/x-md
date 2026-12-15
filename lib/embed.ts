@@ -1,3 +1,4 @@
+import { defaultCacheTtlSeconds, fallbackConversionCdnHeader } from './cache-policy.js'
 import type { ConvertSuccess } from './converter.js'
 import type { FxMedia, FxMediaItem, FxPoll, FxTweet } from './fxtwitter.js'
 
@@ -365,9 +366,8 @@ export function embedResponse(
   }
   if (result.cache !== 'bypass') {
     headers['Cache-Control'] = 'public, max-age=0, must-revalidate'
-    const ttl = Number.parseInt(process.env.CACHE_TTL_SECONDS ?? '3600', 10)
-    const seconds = Number.isFinite(ttl) && ttl > 0 ? ttl : 3600
-    headers['Vercel-CDN-Cache-Control'] = `public, s-maxage=${seconds}, stale-while-revalidate=86400`
+    headers['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result.source)
+      ?? `public, s-maxage=${defaultCacheTtlSeconds()}, stale-while-revalidate=86400`
   } else {
     headers['Cache-Control'] = 'no-store'
     headers['Vercel-CDN-Cache-Control'] = 'no-store'
