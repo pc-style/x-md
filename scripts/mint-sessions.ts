@@ -144,7 +144,7 @@ async function verify(session: Minted): Promise<string | undefined> {
 
 type Step = 'identifier' | 'password' | 'code' | 'confirm' | 'captcha' | 'limited' | 'wrong' | 'settled'
 
-const IDENTIFIER = 'input[name=username_or_email]:enabled'
+const IDENTIFIER = 'input[name=username_or_email]:enabled, input[name=username]:enabled'
 const PASSWORD = 'input[name=password]:enabled'
 const CODE = 'input[name=text]:enabled, input[data-testid=ocfEnterTextTextInput]:enabled'
 
@@ -223,57 +223,79 @@ function fileAsker(path: string) {
   }
 }
 
+/** X rate-limits logins per IP for a few minutes; a second try usually passes. */
+class Limited extends Error {}
+
+async function type(page: Page, selector: string, text: string) {
+  const field = page.locator(selector).first()
+  await field.click()
+  await field.pressSequentially(text, { delay: 35 })
+}
+
+async function signIn(page: Page, context: BrowserContext, account: Account, ask: (question: string) => Promise<string>): Promise<Minted> {
+  const existing = await cookies(context)
+  if (existing) {
+    await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded' }).catch(() => {})
+    return { ...existing, id: account.handle }
+  }
+
+  await page.goto('https://x.com/', { waitUntil: 'domcontentloaded' })
+  await type(page, IDENTIFIER, account.handle)
+  await page.locator(IDENTIFIER).first().press('Enter')
+
+  for (let round = 0; round < 12; round += 1) {
+    const current = await wait(page, async () => Boolean(await cookies(context)))
+    console.log(`  ${current}`)
+    if (current === 'limited') throw new Limited('X is temporarily limiting logins from this IP')
+    if (current === 'wrong') throw new Error('X refused the login (bad password, or a challenge it did not show).')
+    if (current === 'settled') {
+      const done = await cookies(context)
+      if (done) return { ...done, id: account.handle }
+      continue
+    }
+    if (current === 'identifier') {
+      await type(page, IDENTIFIER, account.email ?? account.handle)
+      await page.locator(IDENTIFIER).first().press('Enter')
+      // Some variants only submit on the Continue control, not on Enter.
+      await page.waitForTimeout(8_000)
+      if ((await step(page)) === 'identifier') await page.getByText('Continue', { exact: true }).last().click().catch(() => {})
+    }
+    if (current === 'password') {
+      await type(page, PASSWORD, account.password)
+      await page.locator(PASSWORD).first().press('Enter')
+    }
+    if (current === 'code') {
+      const code = account.totpSecret ? totp(account.totpSecret) : await ask(`Code for ${account.handle} (from the authenticator app or the email): `)
+      await type(page, CODE, code.trim())
+      await page.locator(CODE).first().press('Enter')
+    }
+    if (current === 'confirm') {
+      const value = account.email ?? (await ask(`X wants to confirm this account. Email or phone for ${account.handle}: `))
+      await type(page, CODE, value.trim())
+      await page.locator(CODE).first().press('Enter')
+    }
+    if (current === 'captcha') {
+      await ask(`Solve the challenge in the browser window for ${account.handle}, then press Enter: `)
+    }
+  }
+  throw new Error('the flow did not settle into a session')
+}
+
 async function mint(account: Account, ask: (question: string) => Promise<string>): Promise<Minted> {
   mkdirSync(PROFILES, { recursive: true })
   const context = await launch(join(PROFILES, account.handle.toLowerCase()))
   try {
     const page = context.pages()[0] ?? (await context.newPage())
-    const existing = await cookies(context)
-    if (existing) {
-      await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded' }).catch(() => {})
-      return { ...existing, id: account.handle }
-    }
-
-    await page.goto('https://x.com/', { waitUntil: 'domcontentloaded' })
-    await page.locator(IDENTIFIER).first().fill(account.handle)
-    await page.locator(IDENTIFIER).first().press('Enter')
-
-    for (let round = 0; round < 12; round += 1) {
-      const current = await wait(page, async () => Boolean(await cookies(context)))
-      console.log(`  ${current}`)
-      if (current === 'limited') throw new Error('X is temporarily limiting logins from this IP; wait ~15 min.')
-      if (current === 'wrong') throw new Error('X refused the login (bad password, or a challenge it did not show).')
-      if (current === 'settled') {
-        const done = await cookies(context)
-        if (done) return { ...done, id: account.handle }
-        continue
-      }
-      if (current === 'identifier') {
-        await page.locator(IDENTIFIER).first().fill(account.email ?? account.handle)
-        await page.locator(IDENTIFIER).first().press('Enter')
-        // Some variants only submit on the Continue control, not on Enter.
-        await page.waitForTimeout(8_000)
-        if ((await step(page)) === 'identifier') await page.getByText('Continue', { exact: true }).last().click().catch(() => {})
-      }
-      if (current === 'password') {
-        await page.locator(PASSWORD).first().fill(account.password)
-        await page.locator(PASSWORD).first().press('Enter')
-      }
-      if (current === 'code') {
-        const code = account.totpSecret ? totp(account.totpSecret) : await ask(`Code for ${account.handle} (from the authenticator app or the email): `)
-        await page.locator(CODE).first().fill(code.trim())
-        await page.locator(CODE).first().press('Enter')
-      }
-      if (current === 'confirm') {
-        const value = account.email ?? (await ask(`X wants to confirm this account. Email or phone for ${account.handle}: `))
-        await page.locator(CODE).first().fill(value.trim())
-        await page.locator(CODE).first().press('Enter')
-      }
-      if (current === 'captcha') {
-        await ask(`Solve the challenge in the browser window for ${account.handle}, then press Enter: `)
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await signIn(page, context, account, ask)
+      } catch (error) {
+        if (!(error instanceof Limited)) throw error
+        if (attempt === 3) throw new Error('X kept limiting logins from this IP across three tries (about 30 minutes).')
+        console.log(`  ${(error as Error).message}; waiting 10 minutes, try ${attempt + 1} of 3`)
+        await page.waitForTimeout(10 * 60_000)
       }
     }
-    throw new Error('the flow did not settle into a session')
   } finally {
     await context.close()
   }
