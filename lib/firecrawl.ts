@@ -172,15 +172,17 @@ interface FirecrawlResponse {
   error?: string
 }
 
-export async function fetchFirecrawlStatus(handle: string, id: string): Promise<FxTweet> {
+export async function fetchFirecrawlStatus(handle: string, id: string, signal?: AbortSignal): Promise<FxTweet> {
   const apiKey = process.env.FIRECRAWL_API_KEY
   if (!apiKey) {
     throw new ConvertError(502, 'Firecrawl fallback not configured.', 'firecrawl_disabled')
   }
   if (Date.now() < await outOfCreditsUntil()) throw unavailable(502)
+  signal?.throwIfAborted()
 
   const canonicalUrl = `https://x.com/${handle}/status/${id}`
 
+  const timeout = AbortSignal.timeout(15_000)
   let response: Response
   try {
     response = await providerFetch('firecrawl', FIRECRAWL_API, {
@@ -198,9 +200,10 @@ export async function fetchFirecrawlStatus(handle: string, id: string): Promise<
         waitFor: 2000,
       }),
       // Same ceiling as search.
-      signal: AbortSignal.timeout(15_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {
+    if (signal?.aborted) throw signal.reason
     throw new ConvertError(502, 'Failed to reach Firecrawl API.', 'firecrawl_network')
   }
   if (response.status === 402) {
@@ -208,7 +211,13 @@ export async function fetchFirecrawlStatus(handle: string, id: string): Promise<
     throw unavailable(502)
   }
 
-  const payload = (await response.json()) as FirecrawlResponse
+  let payload: FirecrawlResponse
+  try {
+    payload = (await response.json()) as FirecrawlResponse
+  } catch {
+    if (signal?.aborted) throw signal.reason
+    throw new ConvertError(502, 'Firecrawl returned an invalid response.', 'firecrawl_invalid')
+  }
 
   if (!response.ok || !payload.success) {
     throw new ConvertError(

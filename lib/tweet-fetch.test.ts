@@ -22,7 +22,13 @@ vi.mock('./firecrawl.js', () => ({
   fetchFirecrawlStatus: vi.fn(),
 }))
 
-import { fetchPosts } from './tweet-fetch.js'
+import {
+  CONVERSION_DEADLINE_MS,
+  CONVERSION_REPLIES_TIMEOUT_MS,
+  FX_POST_ATTEMPT_TIMEOUT_MS,
+  fetchPosts,
+} from './tweet-fetch.js'
+import { UPSTREAM_CANCELLED } from './server-events.js'
 import { fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
 import { fetchSyndicationStatus } from './syndication.js'
 import { fetchContextDevStatus } from './contextdev.js'
@@ -111,7 +117,7 @@ describe('fetchPosts provider fallbacks', () => {
       tweets: [{ id: '123', text: 'from contextdev', context: 'post' }],
       source: 'contextdev',
     })
-    expect(fetchContextDevStatus).toHaveBeenCalledWith('alice', '123')
+    expect(fetchContextDevStatus).toHaveBeenCalledWith('alice', '123', expect.any(AbortSignal))
     expect(fetchFirecrawlStatus).not.toHaveBeenCalled()
   })
 
@@ -133,8 +139,8 @@ describe('fetchPosts provider fallbacks', () => {
       tweets: [{ id: '123', text: 'from firecrawl', context: 'post' }],
       source: 'firecrawl',
     })
-    expect(fetchContextDevStatus).toHaveBeenCalledWith('alice', '123')
-    expect(fetchFirecrawlStatus).toHaveBeenCalledWith('alice', '123')
+    expect(fetchContextDevStatus).toHaveBeenCalledWith('alice', '123', expect.any(AbortSignal))
+    expect(fetchFirecrawlStatus).toHaveBeenCalledWith('alice', '123', expect.any(AbortSignal))
   })
 
   test('an out-of-credits Firecrawl skip keeps the earlier provider failure', async () => {
@@ -226,7 +232,11 @@ describe('fetchPosts provider fallbacks', () => {
     const result = await fetchPosts('alice', '2', 'full')
 
     expect(result).toEqual({ source: 'syndication', tweets: [{ id: '2', text: 'fallback post', context: 'post' }] })
-    expect(fetchFxStatus).toHaveBeenCalledWith('2')
+    expect(fetchFxStatus).toHaveBeenCalledWith('2', false, {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+      budgetMs: expect.any(Number),
+    })
     expect(fetchSyndicationStatus).toHaveBeenCalledWith('alice', '2', expect.any(AbortSignal))
     expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
   })
@@ -238,7 +248,10 @@ describe('fetchPosts provider fallbacks', () => {
     const result = await fetchPosts('alice', '123', 'full')
 
     expect(result).toEqual({ tweets: [{ id: '1', text: 'thread', context: 'parent' }, { id: '123', text: 'focal', context: 'post' }], source: 'fxtwitter' })
-    expect(fetchFxFullThread).toHaveBeenCalledWith('123')
+    expect(fetchFxFullThread).toHaveBeenCalledWith('123', {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+    })
     expect(fetchFxStatus).not.toHaveBeenCalled()
     expect(fetchContextDevStatus).not.toHaveBeenCalled()
   })
@@ -310,7 +323,10 @@ describe('fetchPosts provider fallbacks', () => {
     const result = await fetchPosts('alice', '123', 'off')
     expect(result.tweets[0].quote).toMatchObject({ id: '456', text: 'full quote' })
     expect(result.gaps).toBeUndefined()
-    expect(fetchFxStatus).toHaveBeenNthCalledWith(2, '456')
+    expect(fetchFxStatus).toHaveBeenNthCalledWith(2, '456', false, {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+    })
   })
 
   test('fills quote.article from the quoted status rather than replacing the parent', async () => {
@@ -445,5 +461,152 @@ describe('fetchPosts provider fallbacks', () => {
     const result = await pending
 
     expect(result.tweets.map((tweet) => tweet.id)).toEqual(['1', '2', '3'])
+  })
+
+  test('slow optional replies do not hold up the main post and are cancelled cleanly', async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetchFxFullThread).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return [{ id: '1', text: 'parent' }, { id: '2', text: 'post' }]
+    })
+    vi.mocked(fetchFxConversationReplies).mockImplementation(() => new Promise(() => {}))
+
+    const started = Date.now()
+    const pending = fetchPosts('alice', '2', 'full')
+    await vi.advanceTimersByTimeAsync(200 + CONVERSION_REPLIES_TIMEOUT_MS)
+    const result = await pending
+
+    expect(Date.now() - started).toBe(200 + CONVERSION_REPLIES_TIMEOUT_MS)
+    expect(result).toEqual({
+      source: 'fxtwitter',
+      repliesUnavailable: true,
+      tweets: [
+        { id: '1', text: 'parent', context: 'parent' },
+        { id: '2', text: 'post', context: 'post' },
+      ],
+    })
+    const replySignal = vi.mocked(fetchFxConversationReplies).mock.calls[0][3]
+    expect(replySignal?.aborted).toBe(true)
+    expect(replySignal?.reason).toBe(UPSTREAM_CANCELLED)
+  })
+
+  test('optional replies are clamped to the remaining overall conversion deadline', async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetchFxFullThread).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, CONVERSION_DEADLINE_MS - 500))
+      return [{ id: '2', text: 'post' }]
+    })
+    vi.mocked(fetchFxConversationReplies).mockImplementation(() => new Promise(() => {}))
+
+    const started = Date.now()
+    const pending = fetchPosts('alice', '2', 'full')
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(Date.now() - started).toBe(CONVERSION_DEADLINE_MS)
+    expect(result).toEqual({
+      source: 'fxtwitter',
+      repliesUnavailable: true,
+      tweets: [{ id: '2', text: 'post', context: 'post' }],
+    })
+    expect(vi.mocked(fetchFxConversationReplies).mock.calls[0][3]?.reason).toBe(UPSTREAM_CANCELLED)
+  })
+
+  test('stalled fallbacks share the overall deadline so a later responsive fallback returns in time', async () => {
+    vi.useFakeTimers()
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
+    process.env.FIRECRAWL_API_KEY = 'fc_test'
+    vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'fx down', 'fxtwitter_error'))
+    vi.mocked(fetchSyndicationStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchContextDevStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchFirecrawlStatus).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      return { id: '123', text: 'from firecrawl' }
+    })
+
+    const started = Date.now()
+    let finishedAt = 0
+    const pending = fetchPosts('alice', '123', 'off').then((value) => {
+      finishedAt = Date.now()
+      return value
+    })
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(result).toEqual({
+      source: 'firecrawl',
+      tweets: [{ id: '123', text: 'from firecrawl', context: 'post' }],
+    })
+    expect(finishedAt - started).toBe(11_000)
+    expect(finishedAt - started).toBeLessThan(CONVERSION_DEADLINE_MS)
+    expect(vi.mocked(fetchSyndicationStatus).mock.calls[0][2]?.aborted).toBe(true)
+    expect(vi.mocked(fetchContextDevStatus).mock.calls[0][2]?.aborted).toBe(true)
+  })
+
+  test('all stalled providers fail at the overall deadline instead of stacking ceilings', async () => {
+    vi.useFakeTimers()
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
+    process.env.FIRECRAWL_API_KEY = 'fc_test'
+    vi.mocked(fetchFxStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchSyndicationStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchContextDevStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchFirecrawlStatus).mockImplementation(() => new Promise(() => {}))
+
+    const started = Date.now()
+    const pending = fetchPosts('alice', '123', 'off')
+    const check = expect(pending).rejects.toMatchObject({ status: 502, code: 'upstream_error' })
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    await check
+
+    expect(Date.now() - started).toBe(CONVERSION_DEADLINE_MS)
+    expect(fetchContextDevStatus).toHaveBeenCalledTimes(1)
+    expect(fetchFirecrawlStatus).toHaveBeenCalledTimes(1)
+  })
+
+  test('returns an already-completed syndication hedge if FxTwitter stalls until the deadline', async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetchFxStatus).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValueOnce({ id: '2', text: 'hedged fallback' })
+
+    const started = Date.now()
+    const pending = fetchPosts('alice', '2', 'off')
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(Date.now() - started).toBe(CONVERSION_DEADLINE_MS)
+    expect(result).toEqual({
+      source: 'syndication',
+      tweets: [{ id: '2', text: 'hedged fallback', context: 'post' }],
+    })
+  })
+
+  test('a stalled alternate thread check after a syndication mismatch leaves budget for later fallbacks', async () => {
+    vi.useFakeTimers()
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
+    vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'fx down', 'fxtwitter_error'))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValueOnce({ id: '999', text: 'wrong post' })
+    vi.mocked(fetchFxThread).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchContextDevStatus).mockResolvedValueOnce({ id: '123', text: 'from contextdev' })
+
+    const started = Date.now()
+    let finishedAt = 0
+    const pending = fetchPosts('alice', '123', 'off').then((value) => {
+      finishedAt = Date.now()
+      return value
+    })
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(result).toEqual({
+      source: 'contextdev',
+      tweets: [{ id: '123', text: 'from contextdev', context: 'post' }],
+    })
+    expect(finishedAt - started).toBeLessThan(CONVERSION_DEADLINE_MS)
+    expect(fetchFxThread).toHaveBeenCalledWith('123', {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+      budgetMs: expect.any(Number),
+    })
+    expect(vi.mocked(fetchFxThread).mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
   })
 })

@@ -27,6 +27,68 @@ export interface FetchResult {
 export type ContextMode = 'full' | 'thread'
 export type RepliesMode = 'top' | 'recent' | 'off'
 
+/** Overall ceiling for one status conversion across thread, fallback, and reply fetches. */
+export const CONVERSION_DEADLINE_MS = 15_000
+/** Maximum time optional ranked replies may add once the main thread is in hand. */
+export const CONVERSION_REPLIES_TIMEOUT_MS = 2_500
+/** Per-request ceiling for FxTwitter post/thread reads inside a conversion, leaving room for backup retry and fallbacks. */
+export const FX_POST_ATTEMPT_TIMEOUT_MS = 5_000
+
+export interface FetchPostsOptions {
+  deadlineMs?: number
+  repliesTimeoutMs?: number
+  fxAttemptTimeoutMs?: number
+  signal?: AbortSignal
+}
+
+const DEADLINE_EXCEEDED = new DOMException('Conversion deadline exceeded', 'TimeoutError')
+
+interface Deadline {
+  readonly signal: AbortSignal
+  remainingMs(): number
+  dispose(): void
+}
+
+function createDeadline(deadlineMs: number, parentSignal?: AbortSignal): Deadline {
+  const controller = new AbortController()
+  const expiresAt = Date.now() + deadlineMs
+  const timer = setTimeout(() => controller.abort(DEADLINE_EXCEEDED), deadlineMs)
+  const onParentAbort = () => controller.abort(parentSignal?.reason ?? DEADLINE_EXCEEDED)
+  if (parentSignal) {
+    if (parentSignal.aborted) onParentAbort()
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  return {
+    signal: controller.signal,
+    remainingMs: () => Math.max(0, expiresAt - Date.now()),
+    dispose: () => {
+      clearTimeout(timer)
+      parentSignal?.removeEventListener('abort', onParentAbort)
+    },
+  }
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => {})
+    return Promise.reject(signal.reason)
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 function annotateAndDedupe(thread: FxTweet[], requestedId: string, replies: FxTweet[]): FxTweet[] {
   const requestedIndex = thread.findIndex((tweet) => tweet.id === requestedId)
   const seen = new Set<string>()
@@ -67,30 +129,66 @@ function withGaps(tweets: FxTweet[], source: FetchSource): FetchResult {
   return gaps.length ? { tweets, source, gaps } : { tweets, source }
 }
 
-async function fetchStatusWithFallback(handle: string, id: string, initial?: FxTweet, alternateThread = true): Promise<FetchResult> {
-  const controller = new AbortController()
+async function fetchStatusWithFallback(
+  handle: string,
+  id: string,
+  deadline: Deadline,
+  fxAttemptTimeoutMs: number,
+  initial?: FxTweet,
+  alternateThread = true,
+): Promise<FetchResult> {
+  const syndicationController = new AbortController()
   let syndication: Promise<FxTweet> | undefined
+  let hedgedSyndication: FxTweet | undefined
   const startSyndication = () => {
-    syndication ??= fetchSyndicationStatus(handle, id, controller.signal)
-    // The hedge can fail before the primary settles. Keep that rejection
-    // handled, while retaining it for the usual ordered fallback below.
-    void syndication.catch(() => {})
+    if (!syndication) {
+      const signal = AbortSignal.any([deadline.signal, syndicationController.signal])
+      syndication = fetchSyndicationStatus(handle, id, signal)
+      // The hedge can fail before the primary settles. Keep that rejection
+      // handled, while retaining it for the usual ordered fallback below.
+      void syndication.then(
+        (tweet) => { hedgedSyndication = tweet },
+        () => {},
+      )
+    }
     return syndication
   }
   // Prepare the free fallback on a slow primary, but never accept it before
   // the primary fails or has a gap: it can contain less data or hide a private-post error.
-  const hedge = setTimeout(startSyndication, 250)
-  const attempts: Array<[FetchSource, () => Promise<FxTweet | undefined>]> = [
-    ['fxtwitter', () => fetchFxStatus(id)],
-    ['syndication', startSyndication],
+  const hedge = setTimeout(() => {
+    if (!deadline.signal.aborted) startSyndication()
+  }, 250)
+
+  const attempts: Array<{
+    provider: FetchSource
+    run: (signal: AbortSignal, stepMs?: number) => Promise<FxTweet | undefined>
+  }> = [
+    {
+      provider: 'fxtwitter',
+      run: (signal, stepMs) => fetchFxStatus(id, false, {
+        signal,
+        timeoutMs: fxAttemptTimeoutMs,
+        ...(stepMs !== undefined ? { budgetMs: stepMs } : {}),
+      }),
+    },
+    {
+      provider: 'syndication',
+      run: (signal) => raceWithSignal(startSyndication(), signal),
+    },
   ]
 
   if (process.env.CONTEXT_DEV_API_KEY) {
-    attempts.push(['contextdev', () => fetchContextDevStatus(handle, id)])
+    attempts.push({
+      provider: 'contextdev',
+      run: (signal) => fetchContextDevStatus(handle, id, signal),
+    })
   }
 
   if (process.env.FIRECRAWL_API_KEY) {
-    attempts.push(['firecrawl', () => fetchFirecrawlStatus(handle, id)])
+    attempts.push({
+      provider: 'firecrawl',
+      run: (signal) => fetchFirecrawlStatus(handle, id, signal),
+    })
   }
 
   let best = initial
@@ -100,11 +198,14 @@ async function fetchStatusWithFallback(handle: string, id: string, initial?: FxT
   const checkedQuotes = new Set([id])
   const enrichQuote = async (post: PostCandidate): Promise<PostCandidate> => {
     const quoteId = expectedQuoteId(post)
-    if (!quoteId) return post
+    if (!quoteId || deadline.signal.aborted || deadline.remainingMs() <= 0) return post
     let quote = matchesStatus(post.quote, quoteId) ? post.quote : undefined
     if ((!quote || postGaps(quote).length) && !checkedQuotes.has(quoteId) && checkedQuotes.size < 4) {
       checkedQuotes.add(quoteId)
-      const direct = await Promise.resolve(fetchFxStatus(quoteId)).catch(() => undefined)
+      const direct = await raceWithSignal(
+        Promise.resolve(fetchFxStatus(quoteId, false, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs })),
+        deadline.signal,
+      ).catch(() => undefined)
       if (matchesStatus(direct, quoteId)) {
         const candidate = normalizePostText(direct)
         quote = quote ? fillPostGaps(quote, candidate) : candidate
@@ -116,10 +217,27 @@ async function fetchStatusWithFallback(handle: string, id: string, initial?: FxT
 
   try {
     if (best) best = await enrichQuote(best)
-    for (const [index, [provider, attempt]] of attempts.entries()) {
+    for (let index = 0; index < attempts.length; index += 1) {
       if (best && !postGaps(best).length) break
+      const { provider, run } = attempts[index]
+      const hasHedged = provider === 'syndication' && hedgedSyndication !== undefined
+      if (!hasHedged && (deadline.signal.aborted || deadline.remainingMs() <= 0)) break
+
+      // Divide the remaining deadline across the remaining providers so one
+      // stalled provider (including an FxTwitter retry after a timed-out thread
+      // read) cannot starve later fallbacks.
+      const remainingProviders = attempts.length - index
+      const stepController = new AbortController()
+      let stepTimer: ReturnType<typeof setTimeout> | undefined
+      let stepMs: number | undefined
+      if (!hasHedged && remainingProviders > 1) {
+        stepMs = Math.max(1, Math.floor(deadline.remainingMs() / remainingProviders))
+        stepTimer = setTimeout(() => stepController.abort(DEADLINE_EXCEEDED), stepMs)
+      }
+      const stepSignal = stepTimer ? AbortSignal.any([deadline.signal, stepController.signal]) : deadline.signal
+
       try {
-        const post = await attempt()
+        const post = hasHedged ? hedgedSyndication : await raceWithSignal(run(stepSignal, stepMs), stepSignal)
         if (!matchesStatus(post, id)) {
           throw new ConvertError(502, 'Provider did not return the requested post.', `${provider}_mismatched_post`)
         }
@@ -135,11 +253,37 @@ async function fetchStatusWithFallback(handle: string, id: string, initial?: FxT
         if (error instanceof ConvertError && error.code === 'firecrawl_unavailable') continue
         lastError = error
         if (isHardNotFound(error)) throw error
+        if (provider === 'syndication' && stepController.signal.aborted) {
+          syndicationController.abort(DEADLINE_EXCEEDED)
+        }
+      } finally {
+        if (stepTimer) clearTimeout(stepTimer)
       }
       lastSource = provider
-      if (provider === 'syndication' && alternateThread &&
+      if (provider === 'syndication' && alternateThread && !deadline.signal.aborted && deadline.remainingMs() > 0 &&
         (best ? postGaps(best).length : lastError instanceof ConvertError && lastError.code?.endsWith('_mismatched_post'))) {
-        const thread = await Promise.resolve(fetchFxThread(id)).catch(() => undefined)
+        const remainingAfter = attempts.length - index - 1
+        const threadController = new AbortController()
+        let threadTimer: ReturnType<typeof setTimeout> | undefined
+        let threadMs: number | undefined
+        if (remainingAfter > 0) {
+          threadMs = Math.max(1, Math.floor(deadline.remainingMs() / (remainingAfter + 1)))
+          threadTimer = setTimeout(() => threadController.abort(DEADLINE_EXCEEDED), threadMs)
+        }
+        const threadSignal = threadTimer ? AbortSignal.any([deadline.signal, threadController.signal]) : deadline.signal
+        let thread: FxTweet[] | undefined
+        try {
+          thread = await raceWithSignal(
+            Promise.resolve(fetchFxThread(id, {
+              signal: threadSignal,
+              timeoutMs: fxAttemptTimeoutMs,
+              ...(threadMs !== undefined ? { budgetMs: threadMs } : {}),
+            })),
+            threadSignal,
+          ).catch(() => undefined)
+        } finally {
+          if (threadTimer) clearTimeout(threadTimer)
+        }
         const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, id))
         if (focal) {
           const improved = best ? fillPostGaps(best, focal) : focal
@@ -151,10 +295,15 @@ async function fetchStatusWithFallback(handle: string, id: string, initial?: FxT
     }
   } finally {
     clearTimeout(hedge)
-    controller.abort(UPSTREAM_CANCELLED)
+    syndicationController.abort(UPSTREAM_CANCELLED)
   }
 
   if (best) return withGaps([best], source)
+  if (deadline.signal.aborted) {
+    throw lastError instanceof ConvertError
+      ? lastError
+      : new ConvertError(502, 'Status conversion exceeded its time budget.', 'upstream_error')
+  }
   throw lastError instanceof ConvertError
     ? lastError
     : new ConvertError(502, 'All fetch providers failed.', 'all_providers_failed')
@@ -166,57 +315,126 @@ export async function fetchPosts(
   threadMode: 'off' | 'full',
   contextMode: ContextMode = 'full',
   repliesMode: RepliesMode = 'top',
+  options: FetchPostsOptions = {},
 ): Promise<FetchResult> {
-  if (threadMode === 'off') {
-    const result = await fetchStatusWithFallback(handle, id)
-    return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
-  }
+  const deadlineMs = options.deadlineMs ?? CONVERSION_DEADLINE_MS
+  const repliesTimeoutMs = options.repliesTimeoutMs ?? CONVERSION_REPLIES_TIMEOUT_MS
+  const fxAttemptTimeoutMs = options.fxAttemptTimeoutMs ?? FX_POST_ATTEMPT_TIMEOUT_MS
+  const deadline = createDeadline(deadlineMs, options.signal)
 
-  const wantReplies = repliesMode !== 'off' && contextMode !== 'thread'
-  const repliesController = new AbortController()
-  const ranking: FxReplyRanking = repliesMode === 'recent' ? 'recency' : 'likes'
-  // Thread assembly and optional ranked replies are independent upstream calls.
-  // Replies isolate their cooldown so an early reply 429 can never poison
-  // mandatory parent/thread reads, and any thread error aborts the reply fetch
-  // with UPSTREAM_CANCELLED so it neither lingers nor logs as a timeout.
-  const threadPromise = fetchFxFullThread(id)
-  const repliesPromise = wantReplies
-    ? fetchFxConversationReplies(id, ranking, 10, repliesController.signal, false, true)
-        .catch(() => undefined)
-    : Promise.resolve<FxTweet[]>([])
-
-  let threadSucceeded = false
   try {
-    const assembledThread = (await threadPromise).filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
-    const focal = assembledThread.find(post => matchesStatus(post, id))
-    if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
-    const result = postGaps(focal).length ? await fetchStatusWithFallback(handle, id, focal, false) : undefined
-    const enrichedThread = result ? assembledThread.map(post => post === focal ? result.tweets[0] : post) : assembledThread
-    const thread = contextMode === 'thread'
-      ? focalAuthorThread(enrichedThread, id, handle)
-      : enrichedThread
-    threadSucceeded = true
-    // Use the provider's timeout: a fast focal post doesn't imply replies are stalled.
-    const replies = await repliesPromise
-    return {
-      ...withGaps(annotateAndDedupe(thread, id, (replies ?? []).map(normalizePostText)), 'fxtwitter'),
-      ...(replies === undefined && { repliesUnavailable: true }),
+    if (threadMode === 'off') {
+      const result = await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs)
+      return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
     }
-  } catch (error) {
-    if (isHardNotFound(error) || error instanceof ParentContextThrottleError) throw error
-  } finally {
-    if (!threadSucceeded) repliesController.abort(UPSTREAM_CANCELLED)
-  }
 
-  const result = await fetchStatusWithFallback(handle, id, undefined, false)
-  // FxTwitter served the post but not its thread, and no fallback warning says
-  // the context is limited: walk the known parents, which fails retryably
-  // rather than returning a complete-looking single post.
-  const focal = result.tweets[0]
-  if (result.source === 'fxtwitter' && focal && getParentStatusId(focal)) {
-    const chain = (await fetchFxConversationChain(id, focal)).map(normalizePostText)
-    const thread = contextMode === 'thread' ? focalAuthorThread(chain, id, handle) : chain
-    return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
+    const wantReplies = repliesMode !== 'off' && contextMode !== 'thread'
+    const repliesController = new AbortController()
+    const onDeadlineAbortReplies = () => repliesController.abort(UPSTREAM_CANCELLED)
+    deadline.signal.addEventListener('abort', onDeadlineAbortReplies, { once: true })
+    const ranking: FxReplyRanking = repliesMode === 'recent' ? 'recency' : 'likes'
+    // Thread assembly and optional ranked replies are independent upstream calls.
+    // Replies isolate their cooldown so an early reply 429 can never poison
+    // mandatory parent/thread reads, and any thread error or reply timeout aborts
+    // the reply fetch with UPSTREAM_CANCELLED so it neither lingers nor logs as a timeout.
+    const threadPromise = fetchFxFullThread(id, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs })
+    let settledReplies: { done: true; value: FxTweet[] | undefined } | undefined
+    const repliesPromise = wantReplies
+      ? fetchFxConversationReplies(id, ranking, 10, repliesController.signal, false, true)
+          .then(
+            (value) => {
+              settledReplies = { done: true, value }
+              return value
+            },
+            () => {
+              settledReplies = { done: true, value: undefined }
+              return undefined
+            },
+          )
+      : Promise.resolve<FxTweet[]>([])
+
+    let threadSucceeded = false
+    try {
+      const rawThread = await raceWithSignal(threadPromise, deadline.signal)
+      const assembledThread = rawThread.filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
+      const focal = assembledThread.find(post => matchesStatus(post, id))
+      if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+      const result = postGaps(focal).length && !deadline.signal.aborted && deadline.remainingMs() > 0
+        ? await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, focal, false)
+        : undefined
+      const enrichedThread = result ? assembledThread.map(post => post === focal ? result.tweets[0] : post) : assembledThread
+      const thread = contextMode === 'thread'
+        ? focalAuthorThread(enrichedThread, id, handle)
+        : enrichedThread
+      threadSucceeded = true
+
+      let replies: FxTweet[] | undefined
+      if (!wantReplies) {
+        replies = []
+      } else if (settledReplies?.done) {
+        replies = settledReplies.value
+      } else {
+        const budgetMs = Math.min(repliesTimeoutMs, deadline.remainingMs())
+        if (budgetMs <= 0 || deadline.signal.aborted) {
+          repliesController.abort(UPSTREAM_CANCELLED)
+          replies = undefined
+        } else {
+          let replyTimer: ReturnType<typeof setTimeout> | undefined
+          try {
+            replies = await Promise.race([
+              repliesPromise,
+              new Promise<undefined>((resolve) => {
+                replyTimer = setTimeout(() => {
+                  repliesController.abort(UPSTREAM_CANCELLED)
+                  resolve(undefined)
+                }, budgetMs)
+              }),
+            ])
+          } finally {
+            if (replyTimer) clearTimeout(replyTimer)
+          }
+        }
+      }
+
+      return {
+        ...withGaps(annotateAndDedupe(thread, id, (replies ?? []).map(normalizePostText)), 'fxtwitter'),
+        ...(replies === undefined && { repliesUnavailable: true }),
+      }
+    } catch (error) {
+      if (isHardNotFound(error) || error instanceof ParentContextThrottleError) throw error
+      if (deadline.signal.aborted) {
+        throw error instanceof ConvertError
+          ? error
+          : new ConvertError(502, 'Status conversion exceeded its time budget.', 'upstream_error')
+      }
+    } finally {
+      deadline.signal.removeEventListener('abort', onDeadlineAbortReplies)
+      if (!threadSucceeded) repliesController.abort(UPSTREAM_CANCELLED)
+    }
+
+    const result = await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, undefined, false)
+    // FxTwitter served the post but not its thread, and no fallback warning says
+    // the context is limited: walk the known parents, which fails retryably
+    // rather than returning a complete-looking single post.
+    const focal = result.tweets[0]
+    if (result.source === 'fxtwitter' && focal && getParentStatusId(focal)) {
+      let chain: FxTweet[]
+      try {
+        chain = (await raceWithSignal(
+          fetchFxConversationChain(id, focal, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs }),
+          deadline.signal,
+        )).map(normalizePostText)
+      } catch (error) {
+        if (error instanceof ConvertError) throw error
+        throw new ParentContextThrottleError(
+          new ConvertError(502, 'The parent post could not be fetched within the conversion time budget. Retry shortly.', 'upstream_error', 30),
+        )
+      }
+      const thread = contextMode === 'thread' ? focalAuthorThread(chain, id, handle) : chain
+      return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
+    }
+    return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
+  } finally {
+    deadline.dispose()
   }
-  return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
 }
