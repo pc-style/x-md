@@ -799,11 +799,11 @@ async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T |
     try {
       return await read(second)
     } catch (backupError) {
-      // A miss must not hide an earlier outage or an empty thread payload
-      // that can still be filled through the status endpoint.
+      if (path.startsWith('2/thread/') && error instanceof FxPostPayloadMissingError &&
+        isFxPostReadFailure(backupError)) throw error
+      // A miss must not hide an earlier outage.
       if (backupError instanceof ConvertError && backupError.code === 'not_found' &&
-        (error instanceof FxPostPayloadMissingError ||
-          (error instanceof ConvertError && error.code !== 'not_found'))) throw error
+        error instanceof ConvertError && error.code !== 'not_found') throw error
       throw backupError
     }
   }

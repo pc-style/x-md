@@ -88,13 +88,16 @@ describe('FxTwitter post read retries', () => {
     expect(fetchMock.mock.calls).toEqual([['https://primary.example/2/thread/200', expect.anything()], ['https://standby.example/2/thread/200', expect.anything()]])
   })
 
-  test('keeps ranked replies after an empty thread and a standby miss', async () => {
+  test.each([
+    ['miss', miss],
+    ['503', unavailable],
+  ])('keeps ranked replies after an empty thread and a standby %s', async (_label, standbyFailure) => {
     const calls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       calls.push(input)
       const { host, pathname } = new URL(input)
       if (pathname === '/2/thread/200') {
-        return host === 'primary.example' ? Response.json({ thread: [] }) : miss()
+        return host === 'primary.example' ? Response.json({ thread: [] }) : standbyFailure()
       }
       if (pathname === '/2/status/200') {
         return Response.json({ status: { ...focal, replying_to: { status: '100' } } })
@@ -113,6 +116,19 @@ describe('FxTwitter post read retries', () => {
       'https://primary.example/2/status/100',
       'https://primary.example/2/conversation/200?ranking_mode=recency',
     ])
+  })
+
+  test('a private standby response stops the fallback after an empty thread', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      calls.push(input)
+      return new URL(input).host === 'primary.example'
+        ? Response.json({ thread: [] })
+        : Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 })
+    }))
+
+    await expect(convert('full')).rejects.toMatchObject({ code: 'private_tweet' })
+    expect(calls).toEqual(['https://primary.example/2/thread/200', 'https://standby.example/2/thread/200'])
   })
 
   test('recovers a missing parent from the standby without refetching the focal post', async () => {
@@ -146,6 +162,17 @@ describe('FxTwitter post read retries', () => {
     await expect(convert('full')).rejects.toMatchObject(primaryMissed
       ? { status: 503, code: 'upstream_rate_limited' }
       : { status: 502, code: 'upstream_error' })
+  })
+
+  test('an empty parent status followed by a standby outage stays retryable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      if (input.endsWith('/thread/200')) {
+        return Response.json({ thread: [{ ...focal, replying_to: { status: '100' } }] })
+      }
+      return new URL(input).host === 'primary.example' ? Response.json({}) : unavailable()
+    }))
+
+    await expect(convert('full')).rejects.toMatchObject({ status: 503, code: 'upstream_rate_limited' })
   })
 
   test('a lone standby miss for a known parent does not cache an incomplete thread', async () => {
