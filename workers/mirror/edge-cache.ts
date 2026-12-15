@@ -1,5 +1,5 @@
 import { apiKeyRequired } from '../../lib/http.js'
-import { embedFlavor } from '../../lib/embed.js'
+import { embedFlavor, EMBED_PARAM } from '../../lib/embed.js'
 
 const publicReads = new Set(['/api/convert', '/api/browse', '/api/index'])
 
@@ -9,7 +9,7 @@ export function edgeKey(request: Request, target: URL): string | undefined {
   const { headers } = request
   if (['authorization', 'cookie', 'range', 'if-none-match', 'if-modified-since'].some(h => headers.has(h))) return
   if (/no-cache|no-store|max-age=0/i.test(headers.get('cache-control') ?? '')) return
-  if (target.searchParams.has('nocache') || target.searchParams.has('require_live') || target.searchParams.has('embed')) return
+  if (target.searchParams.has('nocache') || target.searchParams.has('require_live') || target.searchParams.has(EMBED_PARAM)) return
   if (embedFlavor(headers.get('user-agent') ?? '')) return
   // Cache API doesn't partition on Vary. Keep the original URL (including aliases)
   // and the exact representation request separate from the internal rewrite.
