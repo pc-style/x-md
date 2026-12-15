@@ -122,13 +122,15 @@ The same header applies to JSON imports, NDJSON streams and `index=true` request
 
 Dates accept `2026-01-01`, a full ISO datetime, or a unix timestamp in seconds or milliseconds. Both surfaces take the same parameters: `/{handle}/posts` and `/api/v1/profiles/{handle}/posts`.
 
-## The archive: collect once, reuse forever
+## The archive: collect once, reuse while it is in use
 
 Every import stores what it walked, per account. The next import of that account reads the archive and only walks the gaps:
 
 - **top-up** — newer than what is covered (a user comes back a week later: one or two pages, not the whole range)
 - **backfill** — older than what is covered (the slider moves from 3 months to a year: only the extra nine months are walked)
 - nothing at all — the same request within a minute, or a range the archive already covers down to X's floor
+
+An account's archive is kept for 90 days after its last import, and every import of that account, including one answered from the archive alone, starts the 90 days again. An account nobody imports for 90 days loses its archive, and its next import walks the whole range again. Looking at the index with `index=true` does not count as an import.
 
 Ask what is held without spending anything:
 
