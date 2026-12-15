@@ -516,6 +516,17 @@ describe('cache lookup and admission', () => {
     expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
   })
 
+  test('a stalled continuation serves its retained page instead of replacing it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello', cursor: 'fxtwitter:page2' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockResolvedValue({ results: [], cursor: { bottom: 'page3' } })
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+    vi.setSystemTime(Date.now() + 120_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+  })
+
   test('only shared outages can serve matching expired search pages, without extending their lifetime', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const start = Date.now()

@@ -490,6 +490,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     // posts for the same query. Otherwise anyone could open the shared breaker with
     // a query that matches nothing, moving every caller onto the scarcer tiers.
     let fxNoTimeline: ConvertError | undefined
+    // An incomplete page defers to a complete one still retained for outages.
+    let stalled: ConvertError | undefined
     for (const provider of providers) {
       const isFallback = outage || (provider.source === 'xsearch' && !tagged && fxDown)
       try {
@@ -501,11 +503,12 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         if (provider.source === 'fxtwitter') await clearSearchBreaker()
         // Another source finding nothing either confirms the empty answer.
         if (fxNoTimeline && list.results.length > 0) await tripSearchBreaker()
+        if (list.warnings?.length && hasRetainedPage()) throw (stalled = new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable'))
         // Report only once the fallback has served the request.
         if (isFallback && !(fxNoTimeline && list.results.length === 0)) trackFallback('fxtwitter', provider.source, outage ? 'primary_error' : 'primary_unavailable')
         return { resource, posts: list.results, query: typed, feed, page, limit: provider.limit, nextCursor: tagCursor(provider.source, list.next), warnings: list.warnings, source: provider.source }
       } catch (error) {
-        if (!(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
+        if (error === stalled || !(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
         if (provider.source === 'fxtwitter' && error !== fxNoTimeline) await tripSearchBreaker()
         outage = error
       }
