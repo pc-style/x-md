@@ -52,6 +52,7 @@
     "@vercel/node": "36.0.0",
     "ajv": "8.20.0",
     "blume": "^2.2.7",
+    "playwright-core": "^1.66.0",
     "shiki": "^4.6.1",
     "typescript": "~7.0.2",
     "vite": "^8.4.2",
