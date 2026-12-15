@@ -16,5 +16,5 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src", "lib", "api", "scripts", "workers", "skills/**/*.ts", "middleware.ts"],
-  "exclude": ["**/*.test.ts"]
+  "exclude": ["**/*.test.ts", "workers/mirror"]
 }

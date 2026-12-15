@@ -117,17 +117,20 @@ export function trackMarkdownConversion(): MarkdownConversion {
   return conversion
 }
 
-function captureMarkdownConversion(state: Context, req: VercelRequest, status: number | null): void {
-  const conversion = state.markdownConversion
-  if (!conversion) return
+export function markdownConversionEvent(conversion: MarkdownConversion, status: number | null, viaCloudflare: boolean, edgeHit = false): ServerEvent {
   const { stage, source, cache, degraded } = conversion
-  capture('markdown_conversion_completed', {
+  return serverEvent('markdown_conversion_completed', {
     route: 'convert',
     outcome: status !== 200 || stage !== 'complete' ? 'error' : degraded ? 'degraded' : 'full',
     stage, source: source ?? null, cache: cache ?? null, status,
-    origin_backend: 'vercel',
-    edge_hint: req.headers['cf-ray'] ? 'cloudflare' : null,
-  }, state)
+    origin_backend: edgeHit || process.env.XMD_WORKER === '1' ? 'cloudflare' : 'vercel',
+    edge_hint: viaCloudflare ? 'cloudflare' : null,
+    edge_hit: edgeHit,
+  })
+}
+
+function captureMarkdownConversion(state: Context, req: VercelRequest, status: number | null): void {
+  if (state.markdownConversion) state.queue.push(markdownConversionEvent(state.markdownConversion, status, Boolean(req.headers['cf-ray'])))
 }
 
 /**
