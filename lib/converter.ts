@@ -8,6 +8,7 @@ import {
 import { fallbackConversionCdnHeader, fallbackConversionTtlSeconds } from './cache-policy.js'
 import { waitUntil } from '@vercel/functions'
 import { ConvertError } from './errors.js'
+import { STATUS_PATH } from './conversion-surface.js'
 import { acceptedRepresentation } from './http.js'
 import { fetchPosts, focalAuthorThread, type ContextMode, type FetchResult, type FetchSource, type RepliesMode } from './tweet-fetch.js'
 import { renderThreadMarkdown, type UserinfoLevel } from './markdown.js'
@@ -68,7 +69,7 @@ const ALLOWED_HOSTS = new Set([
   ...PARALLEL_HOSTS,
 ])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1'])
-export const STATUS_PATH = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/(?:video|photo)\/[1-9]\d*)?\/?$/
+export { STATUS_PATH }
 
 export function parseStatusUrl(raw: string, origin?: string): { handle: string; id: string; canonicalUrl: string } {
   let parsed: URL

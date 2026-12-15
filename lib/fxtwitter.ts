@@ -1,5 +1,5 @@
 import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
-import { ConvertError, ParentContextThrottleError } from './errors.js'
+import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
 
 /**
@@ -882,7 +882,10 @@ async function readFxPost<T>(
     }
     if (!isFxPostReadFailure(error)) return error
     if (path.startsWith('2/thread/') && error instanceof FxPostPayloadMissingError &&
-      isFxPostReadFailure(backupError)) return error
+      isFxPostReadFailure(backupError)) {
+      noteProviderNotFound(error, [backupError])
+      return error
+    }
     // A miss must not hide an earlier outage.
     if (backupError instanceof ConvertError && backupError.code === 'not_found' &&
       error instanceof ConvertError && error.code !== 'not_found') return error
@@ -963,7 +966,10 @@ export async function fetchFxThread(id: string, options: FxPostReadOptions = {})
     }, false, options)
   } catch (error) {
     if (!(error instanceof FxPostPayloadMissingError)) throw error
-    return [await fetchFxStatus(id, false, options)]
+    return [await fetchFxStatus(id, false, options).catch(statusError => {
+      noteProviderNotFound(statusError, [error])
+      throw statusError
+    })]
   }
 }
 
