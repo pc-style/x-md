@@ -1,4 +1,4 @@
-import { next, rewrite } from '@vercel/functions'
+import { next, rewrite } from '@vercel/functions/middleware'
 import { notAcceptableBody, selectRepresentation } from './lib/negotiate.js'
 import { domainFile } from './lib/domain-pages.js'
 import { EMBED_PARAM, embedFlavor, parseEmbedFlavor } from './lib/embed.js'

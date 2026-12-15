@@ -1,0 +1,51 @@
+name = "x-md-production"
+main = "index.ts"
+compatibility_date = "2026-12-15"
+compatibility_flags = ["nodejs_compat", "enable_nodejs_http_server_modules"]
+find_additional_modules = true
+send_metrics = false
+workers_dev = false
+routes = [
+  { pattern = "mdfromx.com/*", zone_name = "pcstyle.dev" },
+  { pattern = "fast.mdfromx.com/*", zone_name = "pcstyle.dev" },
+]
+services = [{ binding = "FX", service = "xmd-fx", environment = "production" }]
+
+[[rules]]
+type = "ESModule"
+globs = ["dist/origin.js"]
+fallthrough = true
+
+[assets]
+directory = "../../dist"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+
+[vars]
+CACHE_PERSIST = "0"
+FXTWITTER_BASE_URL = "https://xmd-fx.pcstyle.workers.dev"
+FXTWITTER_BROWSE_FALLBACK = "https://api.fxtwitter.com"
+POSTHOG_HOST = "https://eu.i.posthog.com"
+VERCEL_ENV = "production"
+# Secrets: FIRECRAWL_API_KEY, KV_REST_API_TOKEN, KV_REST_API_URL,
+# POSTHOG_PROJECT_TOKEN, X_MD_ADMIN_TOKEN, X_SEARCH_SESSIONS_JSON
+
+[env.mirror]
+name = "x-md-mirror"
+workers_dev = true
+routes = []
+services = [{ binding = "FX", service = "xmd-fx", environment = "production" }]
+
+[env.mirror.assets]
+directory = "../../dist"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+
+[env.mirror.vars]
+CACHE_PERSIST = "0"
+FXTWITTER_BASE_URL = "https://xmd-fx.pcstyle.workers.dev"
+FXTWITTER_BROWSE_FALLBACK = "https://api.fxtwitter.com"
+# Secrets: FIRECRAWL_API_KEY, KV_REST_API_TOKEN, KV_REST_API_URL,
+# X_MD_ADMIN_TOKEN, X_SEARCH_SESSIONS_JSON
