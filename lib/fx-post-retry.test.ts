@@ -25,6 +25,7 @@ function convert(thread: 'off' | 'full' = 'off') {
 beforeEach(resetFxPool)
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
@@ -34,9 +35,11 @@ describe('FxTwitter post read retries', () => {
       vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort(new DOMException('Timed out', 'TimeoutError')))
       return () => new Response(null)
     }],
+    ['408', () => () => new Response('Request Timeout', { status: 408 })],
     ['429', () => throttled],
     ['503', () => unavailable],
     ['unclear not-found', () => miss],
+    ['unstructured 404', () => () => Response.json({}, { status: 404 })],
     ['empty payload', () => () => Response.json({ code: 200 })],
   ])('recovers full Markdown after a status %s', async (_label, prepareFailure) => {
     const fail = prepareFailure()
@@ -52,6 +55,24 @@ describe('FxTwitter post read retries', () => {
     expect(result.body).toContain('## Full article\n\nArticle body from FxTwitter')
     expect(result.body).toContain('> Quoted post body')
     expect(calls).toEqual(['https://primary.example/2/status/200', 'https://standby.example/2/status/200'])
+  })
+
+  test.each([400, 401, 403])('a plain %i skips the standby and falls back to syndication', async (status) => {
+    for (const errorResponse of [Response.json({}, { status }), new Response('Request rejected', { status })]) {
+      const calls: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+        const host = new URL(input).host
+        calls.push(host)
+        if (host === 'primary.example') return errorResponse
+        if (host === 'standby.example') return Response.json({ status: focal })
+        return Response.json({ text: 'Post from syndication' })
+      }))
+
+      const result = await convert()
+      expect(result.source).toBe('syndication')
+      expect(result.body).toContain('Post from syndication')
+      expect(calls).toEqual(['primary.example', 'cdn.syndication.twimg.com'])
+    }
   })
 
   test.each(['404', 'empty payload'])('recovers the full thread after a thread %s', async (failure) => {
@@ -128,6 +149,7 @@ describe('FxTwitter post read retries', () => {
   })
 
   test('a lone standby miss for a known parent does not cache an incomplete thread', async () => {
+    vi.stubEnv('CACHE_PERSIST', '0')
     const calls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
       calls.push(input)

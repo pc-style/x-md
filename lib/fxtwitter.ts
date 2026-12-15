@@ -291,6 +291,15 @@ export function retryAfterSeconds(header: string | null): number | undefined {
   return Math.max(1, Math.ceil((at - Date.now()) / 1000))
 }
 
+class FxResponseError extends ConvertError {
+  readonly upstreamStatus: number
+
+  constructor(upstreamStatus: number, message: string, code: string, retryAfter?: number) {
+    super(502, message, code, retryAfter)
+    this.upstreamStatus = upstreamStatus
+  }
+}
+
 async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxBase()): Promise<T> {
   let response: Response
   const remaining = Math.ceil(((coolUntil.get(base) ?? 0) - Date.now()) / 1000)
@@ -329,10 +338,10 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   if (response.status >= 500) throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', retryAfterSeconds(response.headers.get('retry-after')) ?? 30)
   let data: FxApiResponse
   try { data = await response.json() as FxApiResponse } catch {
-    throw new ConvertError(502, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
+    throw new FxResponseError(response.status, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new ConvertError(502, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
+    throw new FxResponseError(response.status, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
   }
 
   if (data.message === 'PRIVATE_TWEET') {
@@ -353,8 +362,8 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   }
 
   if (!response.ok || (data.code && data.code >= 400)) {
-    throw new ConvertError(
-      502,
+    throw new FxResponseError(
+      response.ok ? data.code ?? response.status : response.status,
       `FxTwitter API error: ${data.message ?? response.status}.`,
       'fxtwitter_error',
     )
@@ -755,13 +764,16 @@ class FxPostPayloadMissingError extends ConvertError {
 }
 
 function isFxPostReadFailure(error: unknown): boolean {
+  if (error instanceof FxResponseError) {
+    const status = error.upstreamStatus
+    return status === 404 || status === 408 || status === 429 || status >= 500 ||
+      (status >= 200 && status < 300 && error.code === 'partial_upstream_failure')
+  }
   return error instanceof ConvertError && (
     error.code === 'fxtwitter_network' ||
     error.code === 'upstream_unavailable' ||
     error.code === 'upstream_rate_limited' ||
-    error.code === 'not_found' ||
-    error.code === 'partial_upstream_failure' ||
-    error.code === 'fxtwitter_error'
+    error.code === 'not_found'
   )
 }
 
