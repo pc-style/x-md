@@ -329,17 +329,22 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       trackRateLimit('ip', ACCOUNT_IP.name)
       throw new ConvertError(429, 'Account-backed search allowance reached for this IP. Retry after the current window.', 'rate_limited', fair.retryAfter, ACCOUNT_IP.name)
     }
-    // Shared public cap: whatever the pool has left after key usage and reservations.
-    // Refund both counters on reject so retries do not burn capacity that keys release later in the window.
-    // Read the split only after the per-IP charge, so key usage that lands meanwhile shrinks the cap.
-    const shared = await rateLimit(ACCOUNT_PUBLIC_COUNTER, await publicCapNow(), ACCOUNT_WINDOW_SEC, true, true)
-    if (!shared.allowed) {
-      trackRateLimit('global', ACCOUNT_IP.name)
-      await refundRateLimit(ipKey, ACCOUNT_WINDOW_SEC, fair.bucket)
-      // Reported against the caller's own per-IP policy: the shared pool's level is fleet health, not a personal quota.
-      throw new SharedSearchCapacityError(429, 'Public search capacity is used up for this window. Retry after it resets.', 'rate_limited', shared.retryAfter, ACCOUNT_IP.name)
+    charges.push([ipKey, fair.bucket])
+    // With no session ready the pool has no capacity to share: that is an outage
+    // (refunded below), not a full pool, so skip the shared cap entirely.
+    if (candidates.length > 0) {
+      // Shared public cap: whatever the pool has left after key usage and reservations.
+      // Refund both counters on reject so retries do not burn capacity that keys release later in the window.
+      // Read the split only after the per-IP charge, so key usage that lands meanwhile shrinks the cap.
+      const shared = await rateLimit(ACCOUNT_PUBLIC_COUNTER, await publicCapNow(), ACCOUNT_WINDOW_SEC, true, true)
+      if (!shared.allowed) {
+        trackRateLimit('global', ACCOUNT_IP.name)
+        await refundRateLimit(ipKey, ACCOUNT_WINDOW_SEC, fair.bucket)
+        // Reported against the caller's own per-IP policy: the shared pool's level is fleet health, not a personal quota.
+        throw new SharedSearchCapacityError(429, 'Public search capacity is used up for this window. Retry after it resets.', 'rate_limited', shared.retryAfter, ACCOUNT_IP.name)
+      }
+      charges.push([ACCOUNT_PUBLIC_COUNTER, shared.bucket])
     }
-    charges.push([ipKey, fair.bucket], [ACCOUNT_PUBLIC_COUNTER, shared.bucket])
   } else if (caller?.kind === 'key') {
     // Refund rejected attempts: they must not count as pool usage in the snapshot.
     const fair = await rateLimit(accountKeyKey(caller.id), caller.limit, ACCOUNT_WINDOW_SEC, true, true)

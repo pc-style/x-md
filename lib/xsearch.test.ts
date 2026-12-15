@@ -137,6 +137,13 @@ describe('searchXStatuses', () => {
     expect(fetchSearchTweets).toHaveBeenCalledTimes(2)
   })
 
+  test('an auth outage on every session is a 503 for a fresh public caller, not a full pool', async () => {
+    fetchSearchTweets.mockRejectedValue(new AuthenticationError('bad'))
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'first')).rejects.toMatchObject({ status: 503 })
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'fresh')).rejects.toMatchObject({ status: 503, code: 'search_unavailable' })
+    expect((await peekRateLimit([accountIpKey('fresh')], ACCOUNT_WINDOW_SEC)).current).toEqual([0])
+  })
+
   test('stops calling X once the per-session budget (40 per 15 min, 2 sessions) is spent', async () => {
     fetchSearchTweets.mockResolvedValue({ tweets: [] })
     for (let i = 0; i < 80; i += 1) await searchXStatuses('q', 'latest')
