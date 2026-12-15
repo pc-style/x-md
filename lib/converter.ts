@@ -10,6 +10,7 @@ import { ConvertError } from './errors.js'
 import { acceptedRepresentation } from './http.js'
 import { fetchPosts, type ContextMode, type FetchResult, type FetchSource, type RepliesMode } from './tweet-fetch.js'
 import { renderThreadMarkdown, type UserinfoLevel } from './markdown.js'
+import { postGaps } from './post-completeness.js'
 
 export type OutputFormat = 'markdown' | 'obsidian' | 'json'
 
@@ -218,11 +219,13 @@ function renderSnapshot(
   compact: boolean,
 ): ConvertPayload {
   const warnings: string[] = []
-  const { tweets, source, fetchedAt, gaps } = snapshot
+  const { tweets, source, fetchedAt } = snapshot
 
   let posts = tweets
+  let gaps = snapshot.gaps
   if (thread.mode === 'full' && posts.length > thread.limit) {
     posts = limitPostsByRole(posts, id, thread.limit)
+    gaps = [...new Set(posts.flatMap(postGaps))]
     warnings.push(`Thread truncated to ${thread.limit} posts.`)
   }
   posts = posts.map((post) =>
