@@ -1,0 +1,119 @@
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
+import { waitUntil } from '@vercel/functions'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import convertHandler from '../api/convert.js'
+import { resolveCaller } from './apiauth.js'
+import { resetMemoryCache } from './cache.js'
+import { ConvertError } from './errors.js'
+import { fetchPosts, type FetchSource } from './tweet-fetch.js'
+
+vi.mock('@vercel/functions', () => ({ waitUntil: vi.fn() }))
+vi.mock('./tweet-fetch.js', () => ({ fetchPosts: vi.fn() }))
+vi.mock('./apiauth.js', async importOriginal => ({ ...await importOriginal<typeof import('./apiauth.js')>(), resolveCaller: vi.fn() }))
+
+const postUrl = 'https://x.com/example/status/20'
+const post = { id: '20', text: 'private post text' }
+const send = vi.fn()
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  resetMemoryCache()
+  vi.stubEnv('VERCEL_ENV', 'production')
+  vi.stubEnv('POSTHOG_PROJECT_TOKEN', 'phc_test')
+  vi.stubEnv('POSTHOG_HOST', 'https://eu.i.posthog.com')
+  vi.stubEnv('CACHE_DISABLED', 'false')
+  vi.stubEnv('CACHE_PERSIST', 'false')
+  vi.stubEnv('X_MD_REQUIRE_API_KEY', '')
+  vi.stubEnv('XMD_ARCHIVE_ENABLED', 'false')
+  vi.stubGlobal('fetch', send.mockResolvedValue(new Response('{}')))
+  vi.spyOn(Math, 'random').mockReturnValue(0.99)
+  vi.mocked(resolveCaller).mockResolvedValue({ caller: { kind: 'public' }, status: 'anonymous', ip: '192.0.2.1' })
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets: [post], source: 'fxtwitter' })
+})
+
+afterEach(() => {
+  resetMemoryCache()
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+
+async function convert(
+  query: Record<string, string>,
+  headers: IncomingMessage['headers'] = {},
+  method = 'GET',
+  terminal: 'finish' | 'close' = 'finish',
+) {
+  send.mockClear()
+  vi.mocked(waitUntil).mockClear()
+  const req = Object.assign(new IncomingMessage(new Socket()), {
+    url: '/api/convert?' + new URLSearchParams(query), query, method,
+  })
+  req.headers = { host: 'mdfromx.com', accept: 'text/markdown', ...headers }
+  const res = new ServerResponse(req)
+  Object.assign(res, {
+    status: (code: number) => { res.statusCode = code; return res },
+    send: end,
+  })
+  vi.spyOn(res, 'end').mockImplementation(end)
+  function end() {
+    res.emit(terminal)
+    res.emit(terminal === 'finish' ? 'close' : 'finish')
+    return res
+  }
+  await convertHandler(req as Parameters<typeof convertHandler>[0], res as Parameters<typeof convertHandler>[1])
+  await Promise.all(vi.mocked(waitUntil).mock.calls.map(([pending]) => pending))
+  const batch = send.mock.calls.flatMap(([, options]) => JSON.parse(options.body).batch)
+  return batch.filter(event => event.event === 'markdown_conversion_completed').map(event => event.properties)
+}
+
+test.each([['fxtwitter', 'full'], ['syndication', 'degraded']] as const)(
+  'reports %s from a permalink miss and a versioned application-cache hit',
+  async (source: FetchSource, outcome) => {
+    vi.mocked(fetchPosts).mockResolvedValue({ tweets: [post], source })
+    const dimensions = { outcome, stage: 'complete', source, status: 200, route: 'convert', origin_backend: 'vercel' }
+    const first = await convert({ handle: 'example', id: '20', via: 'route' }, { 'cf-ray': 'private-ray-id' })
+    expect(first).toEqual([expect.objectContaining({ ...dimensions, cache: 'miss', edge_hint: 'cloudflare' })])
+    expect(first[0]).not.toHaveProperty('sample_rate')
+    expect(JSON.stringify(first)).not.toMatch(/example|private-/)
+    expect(await convert({ url: postUrl, via: 'route' })).toEqual([
+      expect.objectContaining({ ...dimensions, cache: 'hit', edge_hint: null }),
+    ])
+    expect(fetchPosts).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('reports a bypassed HEAD and a disconnected response without duplicating events', async () => {
+  const query = { url: postUrl, nocache: '1' }
+  expect(await convert(query, {}, 'HEAD')).toEqual([
+    expect.objectContaining({ outcome: 'full', stage: 'complete', cache: 'bypass', status: 200 }),
+  ])
+  expect(await convert(query, {}, 'GET', 'close')).toEqual([
+    expect.objectContaining({ outcome: 'error', stage: 'complete', source: 'fxtwitter', status: null }),
+  ])
+})
+
+test('distinguishes request, validation and provider failures', async () => {
+  const query = { url: postUrl }
+  const errors = { outcome: 'error', cache: null }
+  expect(await convert(query, {}, 'POST')).toEqual([
+    expect.objectContaining({ ...errors, stage: 'request', source: null, status: 405 }),
+  ])
+  expect(await convert({ url: 'not-a-url' })).toEqual([
+    expect.objectContaining({ ...errors, stage: 'validation', source: null, status: 400 }),
+  ])
+  vi.mocked(fetchPosts).mockRejectedValueOnce(new ConvertError(404, 'private error text', 'syndication_empty'))
+  expect(await convert(query)).toEqual([
+    expect.objectContaining({ ...errors, stage: 'fetch', source: 'syndication', status: 404 }),
+  ])
+})
+
+test.each([
+  [{ accept: 'application/json' }, 'GET'],
+  [{ accept: 'text/html' }, 'GET'],
+  [{ accept: '*/*', 'user-agent': 'Discordbot/2.0' }, 'GET'],
+  [{ accept: 'text/markdown' }, 'OPTIONS'],
+] as const)('does not count non-Markdown requests (%j, %s)', async (headers, method) => {
+  expect(await convert({ url: postUrl }, headers, method)).toEqual([])
+})

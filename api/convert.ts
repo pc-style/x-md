@@ -1,10 +1,10 @@
-import { withServerEvents, trackResult } from '../lib/server-events.js'
+import { withServerEvents, trackMarkdownConversion, trackResult } from '../lib/server-events.js'
 import { withErrorTracking } from '../lib/error-tracking.js'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { trackRequest } from '../lib/analytics.js'
 import { problemDetails, problemFrom, requestInstance, sendProblem, setDeprecationHeaders } from '../lib/apierror.js'
 import { captureArchive } from '../lib/archive.js'
-import { ConvertError, POST_REPRESENTATIONS, acceptPrefersHtml, convertTweet, markdownResponse } from '../lib/converter.js'
+import { ConvertError, POST_REPRESENTATIONS, acceptPrefersHtml, convertTweet, markdownResponse, type ConvertProgress } from '../lib/converter.js'
 import { EMBED_PARAM, embedFlavor, embedResponse, parseEmbedFlavor } from '../lib/embed.js'
 import { acceptedRepresentation, requestOrigin, setCorsHeaders, wantsJson, wantsMarkdown } from '../lib/http.js'
 import { applyExhaustedQuota, applyQuotaPolicyOnly, applyRequestQuota, chargeRequestQuota } from '../lib/ratelimit-headers.js'
@@ -32,6 +32,18 @@ async function handler(req: VercelRequest, res: VercelResponse) {
 
   const accept = String(req.headers.accept ?? '')
   const instance = requestInstance(req, requestOrigin(req))
+  const userAgent = String(req.headers['user-agent'] ?? '')
+  const requestedFormat = param('format')
+  const asJson = wantsJson(requestedFormat, accept, POST_REPRESENTATIONS)
+  const asMarkdown = wantsMarkdown(requestedFormat, accept, POST_REPRESENTATIONS)
+  // The user agent is only a fallback for when middleware has not run (local dev).
+  const urlFlavor = parseEmbedFlavor(param(EMBED_PARAM))
+  const flavor = urlFlavor ?? embedFlavor(userAgent)
+  const asEmbed = !requestedFormat && !asJson && !asMarkdown && flavor !== undefined
+  const asHtml = !requestedFormat && !asJson && !asMarkdown && !asEmbed && acceptPrefersHtml(accept)
+  const conversion = !asJson && !asEmbed && !asHtml ? trackMarkdownConversion() : undefined
+  let progress: ConvertProgress = { stage: 'validation' }
+  let admitted = false
 
   // The charge and the cache lookup touch different keys, so the lookup starts
   // while the charge is in flight. Nothing is served or fetched until `admit`
@@ -51,7 +63,13 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       full: param('full'),
       context: param('context'),
       replies: param('replies'),
-    }, { admission: gate })
+    }, {
+      admission: gate,
+      onProgress: conversion && (next => {
+        progress = next
+        if (admitted) Object.assign(conversion, next)
+      }),
+    })
     : undefined
   pending?.catch(() => undefined)
 
@@ -87,16 +105,6 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       )
     }
 
-    const userAgent = String(req.headers['user-agent'] ?? '')
-    const requestedFormat = param('format')
-    const asJson = wantsJson(requestedFormat, accept, POST_REPRESENTATIONS)
-    const asMarkdown = wantsMarkdown(requestedFormat, accept, POST_REPRESENTATIONS)
-    // The user agent is only a fallback for when middleware has not run (local dev).
-    const urlFlavor = parseEmbedFlavor(param(EMBED_PARAM))
-    const flavor = urlFlavor ?? embedFlavor(userAgent)
-    const asEmbed = !requestedFormat && !asJson && !asMarkdown && flavor !== undefined
-    const asHtml = !requestedFormat && !asJson && !asMarkdown && !asEmbed && acceptPrefersHtml(accept)
-
     // Private mode: the permalink surface is API too, so it needs a key as well.
     // Only an actual Open Graph card is exempt: a preview bot's user agent asking
     // for JSON or Markdown is data access and is gated like any other caller.
@@ -119,6 +127,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     try {
+      admitted = true
+      if (conversion) Object.assign(conversion, progress)
       admit(true)
       const result = await pending!
 
@@ -134,6 +144,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (status === 200) captureArchive(req, res, { ...result, resource: 'tweet', degraded: result.source !== 'fxtwitter' })
 
+      if (conversion) Object.assign(conversion, { stage: 'complete', source: result.source, cache: result.cache })
       if (req.method === 'HEAD') {
         return res.status(status).end()
       }
@@ -141,6 +152,10 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(status).send(body)
     } catch (error) {
       if (!(error instanceof ConvertError)) console.error(error)
+      else if (conversion?.stage === 'fetch') {
+        conversion.source = (['fxtwitter', 'syndication', 'contextdev', 'firecrawl'] as const)
+          .find(source => error.code?.startsWith(`${source}_`))
+      }
       return sendProblem(res, problemFrom(error, instance), accept, req.method)
     }
   } finally {
