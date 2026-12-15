@@ -22,6 +22,7 @@ run_worker_first = true
 html_handling = "none"
 
 [vars]
+XMD_WORKER = "1"
 CACHE_PERSIST = "0"
 FXTWITTER_BASE_URL = "https://xmd-fx.pcstyle.workers.dev"
 FXTWITTER_BROWSE_FALLBACK = "https://api.fxtwitter.com"

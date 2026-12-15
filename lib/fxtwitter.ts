@@ -21,16 +21,17 @@ const repliesCoolUntil = new Map<string, number>()
 let rotation = 0
 
 /** The next base that is not cooling down; the least-recently-cooled one when all are. */
-export function pickFxBase(): string {
+export function pickFxBase(cooldownMap = coolUntil): string {
   const now = Date.now()
+  const readyAt = (base: string) => Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0)
   for (let i = 0; i < FX_BASES.length; i += 1) {
     const base = FX_BASES[(rotation + i) % FX_BASES.length]
-    if ((coolUntil.get(base) ?? 0) <= now) {
+    if (readyAt(base) <= now) {
       rotation = (rotation + i + 1) % FX_BASES.length
       return base
     }
   }
-  return [...FX_BASES].sort((a, b) => (coolUntil.get(a) ?? 0) - (coolUntil.get(b) ?? 0))[0]
+  return [...FX_BASES].sort((a, b) => readyAt(a) - readyAt(b))[0]
 }
 
 /** The next base that is neither cooling down nor in `avoid`; nothing when every other base is cooling. */
@@ -878,7 +879,7 @@ export async function fetchFxConversationReplies(
   const path = `2/conversation/${encodeURIComponent(id)}?${query}`
   const cooldownMap = isolateCooldown ? repliesCoolUntil : coolUntil
   const asked: string[] = []
-  let base = pickFxBase()
+  let base = pickFxBase(cooldownMap)
   let data: FxConversationResponse
   for (;;) {
     asked.push(base)
