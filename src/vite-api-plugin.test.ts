@@ -170,10 +170,14 @@ test('dev sends /docs to the Blume dev server, and says so when it is not runnin
     expect(page.header('Location')).toBe('http://localhost:4321/docs/errors?x=1')
     expect((await request('/docs')).header('Location')).toBe('http://localhost:4321/docs')
 
-    fetchMock.mockRejectedValue(new TypeError('fetch failed'))
-    const down = await request('/docs/posts')
-    expect(down.status).toBe(503)
-    expect(down.body).toContain('bun run docs:dev')
+    // A proxy in front of a stopped Blume answers; a refused connection does not.
+    for (const failure of [Promise.resolve(new Response(null, { status: 503 })), Promise.reject(new TypeError('fetch failed'))]) {
+      failure.catch(() => undefined)
+      fetchMock.mockReturnValueOnce(failure)
+      const down = await request('/docs/posts')
+      expect(down.status).toBe(503)
+      expect(down.body).toContain('bun run docs:dev')
+    }
   } finally {
     vi.unstubAllGlobals()
   }

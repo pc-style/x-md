@@ -556,8 +556,9 @@ const DOCS_DEV_URL = process.env.DOCS_DEV_URL ?? 'http://localhost:4321'
 async function handleDocs(url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (url.pathname !== '/docs' && !url.pathname.startsWith('/docs/')) return false
   const target = new URL(url.pathname + url.search, DOCS_DEV_URL)
+  // Only Blume answering its docs root counts; a 404 or 503 there is some other service, or a proxy in front of a stopped one.
   const running = await fetch(new URL('/docs', DOCS_DEV_URL), { method: 'HEAD', signal: AbortSignal.timeout(2000) }).then(
-    () => true,
+    (response) => response.ok,
     () => false,
   )
   if (running) {
