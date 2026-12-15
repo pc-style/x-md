@@ -67,6 +67,33 @@ describe('FxTwitter post read retries', () => {
     expect(fetchMock.mock.calls).toEqual([['https://primary.example/2/thread/200', expect.anything()], ['https://standby.example/2/thread/200', expect.anything()]])
   })
 
+  test('keeps ranked replies after an empty thread and a standby miss', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      calls.push(input)
+      const { host, pathname } = new URL(input)
+      if (pathname === '/2/thread/200') {
+        return host === 'primary.example' ? Response.json({ thread: [] }) : miss()
+      }
+      if (pathname === '/2/status/200') {
+        return Response.json({ status: { ...focal, replying_to: { status: '100' } } })
+      }
+      if (pathname === '/2/status/100') return Response.json({ status: parent })
+      return Response.json({ replies: [{ id: '400', text: 'Ranked reply body', replying_to: { status: '200' } }] })
+    }))
+
+    const result = await convertTweet({ url, thread: 'full', replies: 'recent', nocache: true, full: true })
+    expect(result.posts.map((post) => post.context)).toEqual(['parent', 'post', 'reply'])
+    expect(result.body).toContain('Ranked reply body')
+    expect(calls).toEqual([
+      'https://primary.example/2/thread/200',
+      'https://standby.example/2/thread/200',
+      'https://primary.example/2/status/200',
+      'https://primary.example/2/status/100',
+      'https://primary.example/2/conversation/200?ranking_mode=recency',
+    ])
+  })
+
   test('recovers a missing parent from the standby without refetching the focal post', async () => {
     const calls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
