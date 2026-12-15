@@ -4,8 +4,12 @@
  * One-off backfill for archives written before they expired. Gives every
  * `hist:{handle}:*` key without an expiry the one an import would have left:
  * `ARCHIVE_TTL_SECONDS` after the index's `updated_at` (the last import that
- * changed the archive), or from now when the index is missing. Archives idle
- * for longer than that are deleted at once. Without `--apply` it only reports.
+ * changed the archive; an import answered from the archive alone leaves it
+ * unchanged), or from now when the index is missing. Archives idle for longer
+ * than that are deleted at once. `NX` sets the expiry only on a key that still
+ * has none when the command runs, so an import that renews an archive while
+ * this runs keeps its renewal (needs Redis 7 or later). Without `--apply` it
+ * only reports.
  * Uses the same `KV_REST_API_*` or `UPSTASH_REDIS_REST_*` pair as the app.
  */
 import { ARCHIVE_TTL_SECONDS } from '../lib/history.js'
@@ -42,16 +46,19 @@ for (const [handle, keys] of handles) {
   const at = Math.floor((last + ARCHIVE_TTL_SECONDS * 1000) / 1000)
   if (at * 1000 <= now) deleted += 1
   // EXPIREAT in the past deletes the key.
-  for (const key of keys) commands.push(['EXPIREAT', key, at])
+  for (const key of keys) commands.push(['EXPIREAT', key, at, 'NX'])
 }
 
 console.log(`${handles.size} archives without an expiry: ${deleted} idle past ${ARCHIVE_TTL_SECONDS / 86_400} days (deleted now), ${handles.size - deleted} expire later.`)
 if (!apply) {
   console.log('Dry run. Pass --apply to set the expiries.')
 } else {
+  let set = 0
   for (let i = 0; i < commands.length; i += 500) {
-    const failed = (await run(commands.slice(i, i + 500))).find((reply) => reply.error)
+    const replies = await run(commands.slice(i, i + 500))
+    const failed = replies.find((reply) => reply.error)
     if (failed) throw new Error(`EXPIREAT failed: ${failed.error}`)
+    set += replies.filter((reply) => reply.result === 1).length
   }
-  console.log(`Set ${commands.length} expiries.`)
+  console.log(`Set ${set} of ${commands.length} expiries; the rest were renewed by an import meanwhile.`)
 }

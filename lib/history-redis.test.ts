@@ -13,7 +13,7 @@ vi.mock('./import.js', async () => {
 import { importProfilePosts } from './import.js'
 import { fetchFxProfile, fetchFxProfileStatuses, type FxTweet } from './fxtwitter.js'
 import { decodeTimelineCursor, encodeTimelineCursor } from './fx-cursor.js'
-import { ARCHIVE_TTL_SECONDS, importWithHistory, resetHistoryStore } from './history.js'
+import { ARCHIVE_TTL_SECONDS, importWithHistory, readHistoryIndex, resetHistoryStore } from './history.js'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 8, 9, 12)
@@ -109,13 +109,29 @@ test('every import restarts the archive expiry, including one the archive answer
   await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
   expect(ttls()).toEqual([ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS])
 
-  // Days later, nearly expired: a fully covered request walks nothing and writes nothing.
+  // Days later, nearly expired. Looking at the index (`index=true`) is not an import.
   for (const key of archive) upstash.ttls.set(key, 60)
+  expect((await readHistoryIndex('ada'))?.count).toBe(3)
+  expect(ttls()).toEqual([60, 60, 60])
+
+  // A fully covered request walks nothing and writes nothing, and still renews.
   upstash.fetch.mockClear()
   const again = await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
   expect(again.meta.archive.walked).toEqual([])
   expect(upstash.fetch.mock.calls.some(([, init]) => /"(HSET|ZADD)"/.test(String(init?.body)))).toBe(false)
   expect(ttls()).toEqual([ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS])
+})
+
+test('an index whose posts expired first is not trusted', async () => {
+  const posts = Array.from({ length: 3 }, (_, i) => post(NOW - (i + 1) * 60_000))
+  vi.mocked(importProfilePosts).mockImplementation(async () => ({ profile: { screen_name: 'ada' }, posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 1, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } }))
+  await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  // The posts reached their deadline between the index renewal and theirs.
+  upstash.zsets.delete('hist:ada:ids')
+  upstash.hashes.delete('hist:ada:posts')
+  const again = await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  expect(again.meta.archive.walked).toEqual(['refresh'])
+  expect(again.posts).toHaveLength(3)
 })
 
 test('a failed archive write holds the handle lock until every chunk it sent has landed', async () => {
