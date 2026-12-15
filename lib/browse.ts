@@ -473,6 +473,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
       // Own-account searches spend a scarce per-account budget: one upstream page per request.
       const accountLimit = Math.min(limit, ACCOUNT_SEARCH_LIMIT)
       const list = await collectList(page, tagged ? { cursor: tagged.raw, offset: tagged.offset } : undefined, accountLimit, (cursor) => searchXUsers(query, cursor, accountLimit, caller), 1, true)
+      // An incomplete page defers to a complete one still retained for outages.
+      if (list.warnings?.length && hasRetainedPage()) throw new ConvertError(503, 'X user search is temporarily unavailable. Retry shortly.', 'search_unavailable')
       return { resource, users: list.results, query: typed, feed, page, limit: accountLimit, nextCursor: tagCursor('xsearch', list.next), warnings: list.warnings, source: 'xsearch' }
     }
 
