@@ -41,6 +41,15 @@ describe('output selection', () => {
   })
   const validUrl = 'https://x.com/testuser/status/1234567890'
 
+  test.each([
+    { url: 'https://x.com/OpenAI/status/01598014522098208769' },
+    { handle: 'OpenAI', id: '01598014522098208769' },
+  ])('passes the canonical status ID to providers for %j', async (input) => {
+    const result = await convertTweet(input)
+    expect(fetchPosts).toHaveBeenLastCalledWith('OpenAI', '1598014522098208769', 'full', 'full', 'top')
+    expect(result.canonicalUrl).toBe('https://x.com/OpenAI/status/1598014522098208769')
+  })
+
   test('defaults to compact and full=true restores rich rendering', async () => {
     await convertTweet({ url: validUrl })
     expect(vi.mocked(renderThreadMarkdown)).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ compact: true }))
