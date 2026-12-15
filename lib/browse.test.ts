@@ -660,6 +660,20 @@ describe('profile pages', () => {
     expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', REAL, 100, { browse: true, withReplies: true, retries: 2 })
   })
 
+  test('an older conversation parent does not displace a newer original at the page boundary', async () => {
+    vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada' })
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [
+      { ...mine(1), created_timestamp: 100 },
+      { ...mine(3), created_timestamp: 300, replying_to_status: [mine(1).id] },
+      { ...mine(2), created_timestamp: 200 },
+    ] })
+    const input = { resource: 'profile', handle: 'ada', limit: 1, nocache: true }
+    const first = await browse(input)
+    expect(first.posts?.[0].id).toBe(mine(2).id)
+    const second = await browse({ ...input, cursor: first.nextCursor })
+    expect(second.posts?.[0].id).toBe(mine(1).id)
+  })
+
   test('assembles up to 100 posts from several upstream pages and cuts exactly at the limit', async () => {
     vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', name: 'Ada' })
     let next = 300

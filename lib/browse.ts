@@ -311,7 +311,7 @@ async function collectProfilePosts(
   withReposts: boolean,
   nocache: boolean,
 ): Promise<FxListResponse<FxTweet>> {
-  const { ownPost, isRepost, isReply } = await import('./import.js')
+  const { ownPost, isRepost, isReply, postTime } = await import('./import.js')
   const { fetchFxProfileStatuses } = await import('./fxtwitter.js')
   const keep = (post: FxTweet): boolean => {
     if (!ownPost(post, handle)) return false
@@ -327,7 +327,11 @@ async function collectProfilePosts(
       // Filter locally so every page and offset comes from the same timeline.
       const result = await shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '']), nocache,
         () => fetchFxProfileStatuses(handle, next, 100, { browse: true, withReplies: true, retries: 2 }))
-      return { ...result, results: result.results.filter(keep) }
+      const results = result.results.filter(keep)
+      // A recent reply can pull its older parent to the top of the mixed page.
+      // Reposts have no repost timestamp, so retain upstream order for those feeds.
+      if (!withReplies && !withReposts) results.sort((a, b) => postTime(b) - postTime(a))
+      return { ...result, results }
     }, PROFILE_MAX_UPSTREAM_PAGES)
   const next = joinOffset(list.next)
   return { results: [...new Map(list.results.map(post => [post.id, post])).values()], cursor: next ? { bottom: `profile:${next}` } : undefined }

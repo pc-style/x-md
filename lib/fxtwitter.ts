@@ -446,11 +446,12 @@ export async function fetchFxProfile(handle: string, signal?: AbortSignal, retry
       return data.user
     } catch (error) {
       errors.push(error)
+      if (isFxAccountMissing(error)) throw error
       const missing = confirmedProfileMiss(errors)
-      if (missing) throw missing
-      if (!retry || tried.length >= FX_PROFILE_TRIES || !isBrowseFailure(error)) throw error
-      const other = pickFxBaseAvoiding(tried, browseFallback)
+      if (!retry || tried.length >= FX_PROFILE_TRIES || !isBrowseFailure(error)) throw missing ?? error
+      const other = missing ? availableStandby(tried) : pickFxBaseAvoiding(tried, browseFallback)
       if (other) base = other
+      else if (missing) throw missing
       else if (tried.length === 1 && isFxProfileMiss(error)) await abortableDelay(250, signal)
       else throw error
     }
@@ -648,6 +649,11 @@ export async function searchFxStatuses(
  */
 export const FX_CONNECTIONS_HEDGE_MS = 800
 
+function availableStandby(asked: readonly string[]): string | undefined {
+  if (browseFallback && !asked.includes(browseFallback) && (coolUntil.get(browseFallback) ?? 0) <= Date.now()) return browseFallback
+  return undefined
+}
+
 function isBrowseFailure(error: unknown): boolean {
   return isFxBaseFailure(error) || (!!browseFallback && error instanceof ConvertError &&
     (error.code === 'upstream_unavailable' || error.code === 'upstream_rate_limited'))
@@ -677,7 +683,7 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
     const hedge = () => {
       timer = undefined
       if (asked.length >= FX_PROFILE_TRIES) return
-      const other = pickFxBaseAvoiding(asked, browseFallback)
+      const other = confirmedProfileMiss(failures) ? availableStandby(asked) : pickFxBaseAvoiding(asked, browseFallback)
       if (other) {
         asked.push(other)
         run(other)
@@ -694,19 +700,25 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
         },
         (error: unknown) => {
           if (settled) return
+          if (isFxAccountMissing(error)) {
+            settled = true
+            if (timer) clearTimeout(timer)
+            reject(error)
+            return
+          }
           failures.push(error)
           if (timer) {
             clearTimeout(timer)
             // The first base failed in a way another base may not: ask it now.
             if (isBrowseFailure(error)) hedge()
             else timer = undefined
-          } else if (failures.length === started && isBrowseFailure(error) && !confirmedProfileMiss(failures)) {
+          } else if (failures.length === started && isBrowseFailure(error)) {
             // Every base asked so far failed on its own account: try one more.
             hedge()
           }
           if (failures.length === started) {
             settled = true
-            reject(confirmedProfileMiss(failures) ?? failures.find(isFxAccountMissing) ?? failures[0])
+            reject(confirmedProfileMiss(failures) ?? failures[0])
           }
         },
       )
@@ -811,16 +823,21 @@ export async function fetchFxConversationReplies(
 ): Promise<FxTweet[]> {
   const query = encodeQuery({ ranking_mode: rankingMode })
   const path = `2/conversation/${encodeURIComponent(id)}?${query}`
-  const first = pickFxBase()
+  const asked: string[] = []
+  let base = pickFxBase()
   let data: FxConversationResponse
-  try {
-    data = await fxFetchJson<FxConversationResponse>(path, signal, first)
-  } catch (error) {
-    // A deployment can report every conversation missing during a session outage.
-    if (signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
-    const other = pickFxBaseAvoiding([first], browseFallback)
-    if (!other) throw error
-    data = await fxFetchJson<FxConversationResponse>(path, signal, other)
+  for (;;) {
+    asked.push(base)
+    try {
+      data = await fxFetchJson<FxConversationResponse>(path, signal, base)
+      break
+    } catch (error) {
+      // A deployment can report every conversation missing during a session outage.
+      if (signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
+      const other = asked.length === 1 ? pickFxBaseAvoiding(asked, browseFallback) : availableStandby(asked)
+      if (!other) throw error
+      base = other
+    }
   }
   const results = (data.replies ?? data.results ?? data.tweets ?? data.conversation ?? [])
     .map(normalizeTweet)
