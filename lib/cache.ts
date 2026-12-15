@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { defaultCacheTtlSeconds } from './cache-policy.js'
-import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { inflateRawSync } from 'node:zlib'
 
 export type CacheStatus = 'hit' | 'miss' | 'bypass'
 
@@ -16,15 +16,6 @@ interface CacheEnvelope<T> {
 }
 
 const COMPRESS_PREFIX = 'z1:'
-const COMPRESS_MIN_BYTES = 512
-
-function encodeEnvelope<T>(entry: CacheEnvelope<T>): string {
-  const raw = JSON.stringify(entry)
-  if (raw.length < COMPRESS_MIN_BYTES) return raw
-  const compressed = deflateRawSync(Buffer.from(raw, 'utf8')).toString('base64')
-  const encoded = `${COMPRESS_PREFIX}${compressed}`
-  return encoded.length < raw.length ? encoded : raw
-}
 
 function decodeEnvelope<T>(raw: string): CacheEnvelope<T> | undefined {
   const json = raw.startsWith(COMPRESS_PREFIX)
@@ -199,7 +190,8 @@ async function writeShared<T>(key: string, entry: CacheEnvelope<T>, ttl: number)
   if (!config) return
   const seconds = Math.max(1, Math.ceil(ttl / 1000))
   try {
-    const data = await redisPipeline(config, [['SET', sharedKey(key), encodeEnvelope(entry), 'EX', seconds]], 3000)
+    // Read compressed Worker entries, but keep writes readable by the Vercel rollback deployment.
+    const data = await redisPipeline(config, [['SET', sharedKey(key), JSON.stringify(entry), 'EX', seconds]], 3000)
     if (data[0]?.error) throw new Error(data[0].error)
   } catch (error) {
     console.warn(`[cache] shared write failed: ${String(error).slice(0, 120)}`)

@@ -43,8 +43,11 @@ test('failed reply retrieval warns and leaves the next request free to recover',
   vi.mocked(fetchPosts).mockResolvedValueOnce({ tweets, source: 'fxtwitter', repliesUnavailable: true })
   const partial = await read()
   expect(partial.cache).toBe('bypass')
+  expect(partial.degraded).toBe(true)
   expect(partial.warnings).toContain('Replies were unavailable. Retry to include them.')
-  expect((await read()).cache).toBe('miss')
+  const recovered = await read()
+  expect(recovered.cache).toBe('miss')
+  expect(recovered.degraded).toBeUndefined()
   expect((await read()).cache).toBe('hit')
 })
 

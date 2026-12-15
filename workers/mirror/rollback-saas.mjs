@@ -19,7 +19,7 @@ export async function rollback(request, host, apply = false) {
     custom.ssl?.status === 'active', 'Check hostname, origin and certificate')
   const routes = await request('/workers/routes')
   const route = routes.find(r => r.pattern === pattern)
-  assert(route && !routes.some(r => r.pattern.startsWith(`${host}/`) && r !== route), 'Check route precedence')
+  assert(route && !routes.some(r => r !== route && r.pattern.replace(/^https?:\/\//i, '').toLowerCase().startsWith(`${host}/`)), 'Check route precedence')
   if (!route.script) return 'Already assigned to fallback'
   assert.equal(route.script, script, 'Unexpected Worker')
   if (!apply) return `Dry run: ${pattern} from ${script} to ${fallbackOrigin}`

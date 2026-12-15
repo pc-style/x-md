@@ -24,5 +24,7 @@ export function apiRoute(url: URL): URL {
     }
     return target
   }
-  throw new Error('Missing catch-all rewrite')
+  target.pathname = '/api/notfound'
+  target.searchParams.set('path', url.pathname)
+  return target
 }

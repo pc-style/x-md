@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { buildCacheKey, getCached, getStale, resetMemoryCache, setCached, withCache } from './cache.js'
 import { createHash } from 'node:crypto'
+import { deflateRawSync } from 'node:zlib'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -505,7 +506,9 @@ test('a cold narrow read shares a compressed full snapshot without extending its
   vi.stubGlobal('fetch', fetch)
   const text = '🦋'.repeat(1000)
   await setCached('full', text, 1000)
-  expect([...store.values()][0].length).toBeLessThan(text.length)
+  const [[key, raw]] = store
+  expect(JSON.parse(raw).value).toBe(text)
+  store.set(key, `z1:${deflateRawSync(raw).toString('base64')}`)
   resetMemoryCache()
   const fallback = { key: 'full', derive: (full: string) => full.slice(0, 2) }
   expect(await getCached('narrow', fallback)).toEqual({ status: 'hit', value: '🦋' })

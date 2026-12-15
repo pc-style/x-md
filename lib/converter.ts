@@ -269,7 +269,7 @@ function renderSnapshot(
     body: incomplete ? `${body}\n\n> ${incomplete}` : body,
     fetchedAt,
     warnings,
-    degraded: incomplete || source !== 'fxtwitter' ? true : undefined,
+    degraded: incomplete || snapshot.repliesUnavailable || source !== 'fxtwitter' ? true : undefined,
     canonicalUrl,
     format,
     postCount: posts.length,

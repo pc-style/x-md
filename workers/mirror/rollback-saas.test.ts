@@ -31,6 +31,13 @@ test('only unassigns the selected Worker, once, after explicit apply', async () 
   expect(writes).toEqual([['/workers/routes/one', { pattern: 'fast.mdfromx.com/*' }]])
 })
 
+test('a scheme-specific route must not keep serving the Worker after rollback', async () => {
+  const { request, data, writes } = fixture()
+  data['/workers/routes'] = [data['/workers/routes/one'], { pattern: 'https://fast.mdfromx.com/api/*', script: 'x-md-production' }]
+  await expect(rollback(request, 'fast.mdfromx.com', true)).rejects.toThrow('route precedence')
+  expect(writes).toEqual([])
+})
+
 test.each([
   ['/custom_hostnames/fallback_origin', { origin: 'xmd-edge.pcstyle.dev', status: 'active' }],
   ['/dns_records?name=xmd-vercel.pcstyle.dev', [{ type: 'AAAA', content: '100::', proxied: true }]],
