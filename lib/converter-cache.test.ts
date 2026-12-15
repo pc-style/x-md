@@ -188,3 +188,33 @@ test('duplicate author handles cannot hide malformed metadata in a cached snapsh
   expect(recovered.posts.map(post => post.id)).toEqual(['2', '3'])
   expect(fetchPosts).toHaveBeenCalledTimes(2)
 })
+
+test('warns about an incomplete primary result on both fresh and cached conversions', async () => {
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets, source: 'fxtwitter', gaps: ['article body', 'video playback'] })
+  const fresh = await read()
+  const cached = await read({ format: 'json' })
+  expect(fresh.cache).toBe('miss')
+  expect(cached.cache).toBe('hit')
+  for (const result of [fresh, cached]) {
+    expect(result.degraded).toBe(true)
+    expect(result.warnings).toContain('Incomplete conversion — missing article body, video playback.')
+    expect(result.body).toContain('> Incomplete conversion — missing article body, video playback.')
+  }
+})
+
+test('reports gaps only in the posts included in each view of a cached thread', async () => {
+  const partial = [
+    { ...tweets[0], article: { preview_text: 'Article teaser' } },
+    tweets[1],
+    { ...tweets[2], truncated: true },
+    tweets[3],
+  ]
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets: partial, source: 'fxtwitter', gaps: ['article body', 'long-form text'] })
+  const limited = await read({ thread: '2' })
+  expect(limited.posts.map(post => post.id)).toEqual(['2', '3'])
+  expect(limited.warnings).toEqual(['Thread truncated to 2 posts.', 'Incomplete conversion — missing long-form text.'])
+  expect(limited.body).not.toContain('article body')
+  const full = await read()
+  expect(full.cache).toBe('hit')
+  expect(full.warnings).toContain('Incomplete conversion — missing article body, long-form text.')
+})

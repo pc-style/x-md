@@ -1,6 +1,7 @@
 import { providerFetch, reportProviderResponse } from './server-events.js'
 import { ConvertError } from './errors.js'
-import type { FxArticle, FxArticleBlock, FxMedia, FxMediaItem, FxTweet } from './fxtwitter.js'
+import type { FxArticle, FxMedia, FxMediaItem, FxTweet } from './fxtwitter.js'
+import { noteText, type PostCandidate } from './post-completeness.js'
 
 const SYNDICATION_BASE = 'https://cdn.syndication.twimg.com/tweet-result'
 const UA = 'Mozilla/5.0 (compatible; x-md/1.0)'
@@ -45,6 +46,9 @@ interface SyndicationArticle {
 interface SyndicationTweet {
   id_str?: string
   text?: string
+  truncated?: boolean
+  note_tweet?: PostCandidate['note_tweet'] & { id?: string }
+  quoted_status_id_str?: string
   created_at?: string
   favorite_count?: number
   conversation_count?: number
@@ -53,7 +57,7 @@ interface SyndicationTweet {
   mediaDetails?: SyndicationMedia[]
   photos?: SyndicationMedia[]
   video?: SyndicationMedia
-  quoted_status_result?: { result?: { legacy?: SyndicationTweet; tweet?: SyndicationTweet } }
+  quoted_status_result?: { result?: { rest_id?: string; legacy?: SyndicationTweet; tweet?: SyndicationTweet } }
   quoted_tweet?: SyndicationTweet
   article?: SyndicationArticle
   entities?: { media?: SyndicationMedia[] }
@@ -69,7 +73,8 @@ function mapMedia(raw: SyndicationTweet): FxMedia | undefined {
   const seenMedia = new Set<string>()
   const items = candidates.filter((item) => {
     const key = item.media_url_https ?? item.url ?? item.video_info?.variants?.[0]?.url
-    if (!key || seenMedia.has(key)) return false
+    if (!key) return /^(?:video|animated_gif)$/i.test(item.type ?? '') || item === raw.video
+    if (seenMedia.has(key)) return false
     seenMedia.add(key)
     return true
   })
@@ -80,14 +85,14 @@ function mapMedia(raw: SyndicationTweet): FxMedia | undefined {
   const animated: FxMediaItem[] = []
 
   for (const m of items) {
-    const type = (m.type ?? 'photo').toLowerCase()
+    const type = (m.type ?? (m === raw.video || m.video_info ? 'video' : 'photo')).toLowerCase()
     const photoUrl = m.media_url_https ?? m.url
-    const videoVariant = m.video_info?.variants
-      ?.filter((v) => v.content_type?.includes('video/mp4'))
-      .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0]
-    const variants = m.video_info?.variants
-      ?.filter((v): v is { url: string; content_type?: string; bitrate?: number } => Boolean(v.url && v.content_type?.includes('video/mp4')))
-      .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))
+    const candidates = m.video_info?.variants
+      ?.filter((v): v is { url: string; content_type?: string; bitrate?: number } => Boolean(v.url))
+    const mp4 = candidates?.filter(v => v.content_type?.includes('video/mp4'))
+    const variants = mp4?.length ? mp4.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))
+      : candidates?.filter(v => /mpegurl/i.test(v.content_type ?? ''))
+    const videoVariant = variants?.[0]
     const width = m.original_info?.width ?? m.sizes?.large?.w
     const height = m.original_info?.height ?? m.sizes?.large?.h
 
@@ -108,14 +113,11 @@ function mapMedia(raw: SyndicationTweet): FxMedia | undefined {
 }
 
 function mapArticle(raw?: SyndicationArticle): FxArticle | undefined {
-  if (!raw?.title && !raw?.preview_text) return undefined
-  const blocks: FxArticleBlock[] = []
-  if (raw.preview_text) blocks.push({ type: 'unstyled', text: raw.preview_text })
+  if (!raw) return undefined
   return {
     title: raw.title,
     preview_text: raw.preview_text,
     cover_media: raw.cover_media,
-    content: blocks.length ? { blocks } : undefined,
   }
 }
 
@@ -138,14 +140,19 @@ function mapUser(user?: SyndicationUser): FxTweet['author'] {
   }
 }
 
-function mapSyndicationTweet(raw: SyndicationTweet, handle?: string, id?: string): FxTweet {
+function mapSyndicationTweet(raw: SyndicationTweet, handle?: string): PostCandidate {
   const screenName = raw.user?.screen_name ?? handle
-  const ownId = raw.id_str ?? id
-  const quoted = raw.quoted_tweet ?? raw.quoted_status_result?.result?.legacy ?? raw.quoted_status_result?.result?.tweet
+  const ownId = raw.id_str
+  const quoteResult = raw.quoted_status_result?.result
+  const quoted = raw.quoted_tweet ?? quoteResult?.legacy ?? quoteResult?.tweet
+  const quoteId = raw.quoted_status_id_str ?? quoteResult?.rest_id
 
   return {
     id: ownId,
-    text: raw.text,
+    text: noteText(raw.note_tweet) ?? raw.text,
+    truncated: noteText(raw.note_tweet) ? undefined : raw.truncated || !!raw.note_tweet || undefined,
+    note_tweet: noteText(raw.note_tweet) ? raw.note_tweet : undefined,
+    quoted_status_id_str: quoteId,
     created_at: raw.created_at,
     url: screenName && ownId ? `https://x.com/${screenName}/status/${ownId}` : undefined,
     author: mapUser(raw.user),
@@ -154,7 +161,7 @@ function mapSyndicationTweet(raw: SyndicationTweet, handle?: string, id?: string
     lang: raw.lang,
     media: mapMedia(raw),
     article: mapArticle(raw.article),
-    quote: quoted ? mapSyndicationTweet(quoted) : undefined,
+    quote: quoted ? mapSyndicationTweet({ ...quoted, id_str: quoted.id_str ?? quoteId }) : undefined,
   }
 }
 
@@ -180,10 +187,10 @@ export async function fetchSyndicationStatus(handle: string, id: string, signal?
   }
 
   const data = (await response.json()) as SyndicationTweet
-  if (!data?.text && !data?.article) {
+  if (!data?.id_str && !data?.text && !data?.article) {
     reportProviderResponse(response, 'empty_response')
     throw new ConvertError(404, 'Post not found via syndication API.', 'syndication_empty')
   }
 
-  return mapSyndicationTweet(data, handle, id)
+  return mapSyndicationTweet(data, handle)
 }

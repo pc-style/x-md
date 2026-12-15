@@ -142,9 +142,9 @@ async function handler(req: VercelRequest, res: VercelResponse) {
       // A keyed response stays out of shared caches whatever the renderer chose.
       for (const [key, value] of Object.entries(callerHeaders(resolved))) res.setHeader(key, value)
 
-      if (status === 200) captureArchive(req, res, { ...result, resource: 'tweet', degraded: result.source !== 'fxtwitter' })
+      if (status === 200) captureArchive(req, res, { ...result, resource: 'tweet', degraded: result.degraded })
 
-      if (conversion) Object.assign(conversion, { stage: 'complete', source: result.source, cache: result.cache })
+      if (conversion) Object.assign(conversion, { stage: 'complete', source: result.source, cache: result.cache, degraded: result.degraded })
       if (req.method === 'HEAD') {
         return res.status(status).end()
       }

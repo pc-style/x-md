@@ -1,4 +1,4 @@
-export function extractStatusTextFromMarkdown(markdown: string, statusId: string): string | undefined {
+export function extractStatusTextFromMarkdown(markdown: string, statusId: string, requirePermalink = false): string | undefined {
   const lines = markdown
     .split('\n')
     .map((line) => line.trim())
@@ -36,6 +36,7 @@ export function extractStatusTextFromMarkdown(markdown: string, statusId: string
     }
     return body.join('\n')
   }
+  if (requirePermalink) return undefined
 
   const skip = new Set([
     'Post',
