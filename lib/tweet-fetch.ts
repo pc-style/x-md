@@ -262,10 +262,28 @@ async function fetchStatusWithFallback(
       lastSource = provider
       if (provider === 'syndication' && alternateThread && !deadline.signal.aborted && deadline.remainingMs() > 0 &&
         (best ? postGaps(best).length : lastError instanceof ConvertError && lastError.code?.endsWith('_mismatched_post'))) {
-        const thread = await raceWithSignal(
-          Promise.resolve(fetchFxThread(id, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs })),
-          deadline.signal,
-        ).catch(() => undefined)
+        const remainingAfter = attempts.length - index - 1
+        const threadController = new AbortController()
+        let threadTimer: ReturnType<typeof setTimeout> | undefined
+        let threadMs: number | undefined
+        if (remainingAfter > 0) {
+          threadMs = Math.max(1, Math.floor(deadline.remainingMs() / (remainingAfter + 1)))
+          threadTimer = setTimeout(() => threadController.abort(DEADLINE_EXCEEDED), threadMs)
+        }
+        const threadSignal = threadTimer ? AbortSignal.any([deadline.signal, threadController.signal]) : deadline.signal
+        let thread: FxTweet[] | undefined
+        try {
+          thread = await raceWithSignal(
+            Promise.resolve(fetchFxThread(id, {
+              signal: threadSignal,
+              timeoutMs: fxAttemptTimeoutMs,
+              ...(threadMs !== undefined ? { budgetMs: threadMs } : {}),
+            })),
+            threadSignal,
+          ).catch(() => undefined)
+        } finally {
+          if (threadTimer) clearTimeout(threadTimer)
+        }
         const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, id))
         if (focal) {
           const improved = best ? fillPostGaps(best, focal) : focal

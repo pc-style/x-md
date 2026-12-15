@@ -579,4 +579,34 @@ describe('fetchPosts provider fallbacks', () => {
       tweets: [{ id: '2', text: 'hedged fallback', context: 'post' }],
     })
   })
+
+  test('a stalled alternate thread check after a syndication mismatch leaves budget for later fallbacks', async () => {
+    vi.useFakeTimers()
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
+    vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'fx down', 'fxtwitter_error'))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValueOnce({ id: '999', text: 'wrong post' })
+    vi.mocked(fetchFxThread).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchContextDevStatus).mockResolvedValueOnce({ id: '123', text: 'from contextdev' })
+
+    const started = Date.now()
+    let finishedAt = 0
+    const pending = fetchPosts('alice', '123', 'off').then((value) => {
+      finishedAt = Date.now()
+      return value
+    })
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(result).toEqual({
+      source: 'contextdev',
+      tweets: [{ id: '123', text: 'from contextdev', context: 'post' }],
+    })
+    expect(finishedAt - started).toBeLessThan(CONVERSION_DEADLINE_MS)
+    expect(fetchFxThread).toHaveBeenCalledWith('123', {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+      budgetMs: expect.any(Number),
+    })
+    expect(vi.mocked(fetchFxThread).mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  })
 })
