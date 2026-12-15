@@ -53,9 +53,12 @@ test.each([[60, 30], [7, 7]])('failed replies with a %is TTL reuse mandatory rea
     expect(result.degraded).toBe(true)
     expect(result.warnings).toContain('Replies were unavailable. Retry to include them.')
     const { headers } = markdownResponse(result)
-    expect(headers['Vercel-CDN-Cache-Control']).toBe(`public, s-maxage=${ttl}`)
-    expect(cacheCopy(new Response(null, { headers }))?.headers.get('cache-control')).toBe(`public, max-age=${ttl}`)
-    expect(embedResponse(result, { origin: 'https://x.com' }).headers['Vercel-CDN-Cache-Control']).toBe(`public, s-maxage=${ttl}`)
+    const policy = result === partial ? `public, s-maxage=${ttl}` : 'no-store'
+    expect(headers['Vercel-CDN-Cache-Control']).toBe(policy)
+    expect(cacheCopy(new Response(null, { headers }))?.headers.get('cache-control')).toBe(
+      result === partial ? `public, max-age=${ttl}` : undefined,
+    )
+    expect(embedResponse(result, { origin: 'https://x.com' }).headers['Vercel-CDN-Cache-Control']).toBe(policy)
   }
   vi.advanceTimersByTime(1)
   const recovered = await read()

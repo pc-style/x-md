@@ -1,4 +1,5 @@
 import type { FetchResult } from './tweet-fetch.js'
+import type { CacheStatus } from './cache.js'
 
 type Conversion = Pick<FetchResult, 'source' | 'repliesUnavailable'>
 const REPLIES_UNAVAILABLE_TTL_SECONDS = 30
@@ -14,7 +15,9 @@ export function fallbackConversionTtlSeconds({ source, repliesUnavailable }: Con
   return source === 'fxtwitter' ? undefined : Math.min(FALLBACK_CONVERSION_TTL_SECONDS, defaultCacheTtlSeconds())
 }
 
-export function fallbackConversionCdnHeader(result: Conversion): string | undefined {
+export function fallbackConversionCdnHeader(result: Conversion & { cache: CacheStatus }): string | undefined {
+  // A late request for another format must not restart the reply retry window.
+  if (result.repliesUnavailable && result.cache === 'hit') return 'no-store'
   const seconds = fallbackConversionTtlSeconds(result)
   return seconds === undefined ? undefined : `public, s-maxage=${seconds}`
 }
