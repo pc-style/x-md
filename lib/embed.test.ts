@@ -320,6 +320,12 @@ describe('embed and oEmbed responses', () => {
     )
   })
 
+  test('oEmbed preserves numeric status IDs without truncation or substitution', () => {
+    const status = '12345678901234567890123456'
+    expect(oembedPayload({ author: 'jack', status }, 'https://mdfromx.com').author_url).toBe(`https://x.com/jack/status/${status}`)
+    expect(oembedPayload({ author: 'jack', status: '20a' }, 'https://mdfromx.com').author_url).toBe('https://x.com/jack/status/0')
+  })
+
   test('marks video oEmbed payloads as rich so Slack renders the media', () => {
     expect(
       oembedPayload(

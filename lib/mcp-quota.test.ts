@@ -17,6 +17,7 @@ vi.mock('./fxtwitter.js', () => ({
 }))
 
 import handler from '../api/mcp.js'
+import { resetSearchBreaker } from './browse.js'
 import { resetMemoryCache } from './cache.js'
 import { fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
 import { ConvertError } from './errors.js'
@@ -85,6 +86,7 @@ describe('/mcp tools/call spends the api-ip allowance', () => {
       expect((await profileCall(3, 'third', ip)).res.statusCode).toBe(429)
     } finally {
       vi.useRealTimers()
+      await resetSearchBreaker()
     }
   })
 

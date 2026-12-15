@@ -331,7 +331,8 @@ async function collectProfilePosts(
     async next => {
       const result = await load(next).catch(error => {
         // A date seek works on either timeline. A continuation belongs to its original timeline.
-        if (mixed || cursor || next !== seek || !(error instanceof ConvertError && error.code === 'upstream_unavailable')) throw error
+        if (mixed || cursor || next !== seek || !(error instanceof ConvertError)) throw error
+        if (error.code !== 'upstream_unavailable' && !(seek && error.code === 'partial_upstream_failure')) throw error
         mixed = true
         return load(next)
       })
