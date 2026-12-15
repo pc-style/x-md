@@ -683,7 +683,8 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
     const hedge = () => {
       timer = undefined
       if (asked.length >= FX_PROFILE_TRIES) return
-      const other = confirmedProfileMiss(failures) ? availableStandby(asked) : pickFxBaseAvoiding(asked, browseFallback)
+      // A slow primary can race another primary. Only failures justify standby traffic.
+      const other = confirmedProfileMiss(failures) ? availableStandby(asked) : pickFxBaseAvoiding(asked, failures.length ? browseFallback : undefined)
       if (other) {
         asked.push(other)
         run(other)

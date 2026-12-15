@@ -94,7 +94,7 @@ for (const user of users) console.log(user.screen_name, user.name)
 
 Each IP gets **5 uncached searches per minute** (`search-ip`) and **10 account-backed lookups per 15 minutes** (`account-ip`) for Photos, Videos, Users, and the Latest/Top live fallback. [API keys](https://mdfromx.com/auth.md) get 30 uncached searches per minute and a separate account-backed allowance shown in `RateLimit-Policy`.
 
-Fresh cache hits count only toward the general API limit. Failed lookups still count toward the per-minute limit, but we refund the account-backed charge. A numbered page costs one lookup per page we visit. A cursor costs one.
+Fresh cache hits count only toward the general API limit. An uncached search counts toward the per-minute limit. An account-backed lookup counts once we try it, even if it fails. A numbered page costs one lookup per page we visit. A cursor costs one.
 
 Every response reports what is left in its `RateLimit` headers, so a client can pace itself rather than discover the limit:
 

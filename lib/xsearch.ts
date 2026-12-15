@@ -173,11 +173,11 @@ export function tweetToFx(tweet: Tweet): FxTweet {
   }
 }
 
-type Failure = { kind: keyof typeof cooldowns; detail: string }
+type Failure = { kind: keyof typeof cooldowns | 'request'; detail: string }
 
 export async function syncSearchHealth(): Promise<void> {
   // Separate keys prevent a late transient failure shortening an auth cooldown.
-  const kinds = Object.keys(cooldowns) as Failure['kind'][]
+  const kinds = Object.keys(cooldowns) as (keyof typeof cooldowns)[]
   const sessions = sessionStates()
   const keys = sessions.flatMap(state => kinds.map(kind => `${state.healthKey}:${kind}`))
   if (!keys.length) return
@@ -204,6 +204,7 @@ async function classify(error: unknown): Promise<Failure> {
     const status = error.response.status
     if (status === 429) return { kind: 'rate_limit', detail: `HTTP 429` }
     if (status === 401 || status === 403) return { kind: 'auth', detail: `HTTP ${status}` }
+    if (status === 400 || status === 414 || status === 422) return { kind: 'request', detail: `HTTP ${status}` }
     return { kind: 'transient', detail: `HTTP ${status}` }
   }
   const message = String(error)
@@ -349,6 +350,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
     charges.push([accountKeyKey(caller.id), fair.bucket])
   }
 
+  let attempted = false
   for (const state of candidates) {
     if (readyAt(state) > Date.now()) continue
     const budget = await rateLimit(`xsearch:session:${state.session.id}`, BUDGET_PER_SESSION, ACCOUNT_WINDOW_SEC, true)
@@ -356,11 +358,14 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       console.warn(`[xsearch] session ${state.session.id} budget spent (${BUDGET_PER_SESSION}/${ACCOUNT_WINDOW_SEC}s), resets in ${budget.retryAfter}s`)
       continue
     }
+    attempted = true
     try {
       const scraper = await scraperFor(state)
       return await search(scraper)
     } catch (error) {
       const { kind, detail } = await classify(error)
+      // A rejected query or cursor says nothing about the health of this session.
+      if (kind === 'request') break
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined
@@ -370,7 +375,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       console.warn(`[xsearch] session ${state.session.id} ${kind}: ${detail}`)
     }
   }
-  // The upstream attempts and front-door burst still count, even on failure.
-  await Promise.all(charges.map(([key, bucket]) => refundRateLimit(key, ACCOUNT_WINDOW_SEC, bucket)))
+  // Refund only if every session was skipped. Failed attempts still spend capacity.
+  if (!attempted) await Promise.all(charges.map(([key, bucket]) => refundRateLimit(key, ACCOUNT_WINDOW_SEC, bucket)))
   throw new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
 }

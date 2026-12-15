@@ -223,19 +223,17 @@ test('provider filtering identifies replies and reposts', () => {
 describe('search fallback', () => {
   const outage = new ConvertError(503, 'down', 'search_unavailable')
 
-  test('only shared exhaustion permits snippets, preserving the 429 if no results are available', async () => {
+  test('neither shared nor personal exhaustion spends web-index capacity', async () => {
     const shared = new SharedSearchCapacityError(429, 'pool full', 'rate_limited', 42, 'account-ip')
     const personal = new ConvertError(429, 'quota reached', 'rate_limited', 42, 'account-ip')
     vi.mocked(xsearchConfigured).mockReturnValue(true)
     vi.mocked(searchFxStatuses).mockResolvedValue({ results: [], noTimeline: true })
     vi.mocked(searchXStatuses).mockRejectedValueOnce(personal).mockRejectedValue(shared)
-    vi.mocked(searchFirecrawlStatuses).mockResolvedValueOnce([]).mockResolvedValue([post])
     const input = { resource: 'search', q: 'hello', nocache: true }
     await expect(browse(input)).rejects.toBe(personal)
     await expect(browse({ ...input, require_live: true })).rejects.toBe(shared)
-    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
     await expect(browse(input)).rejects.toBe(shared)
-    await expect(browse(input)).resolves.toMatchObject({ source: 'firecrawl', degraded: true, posts: [post] })
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
     vi.mocked(xsearchConfigured).mockReturnValue(false)
   })
 
@@ -493,6 +491,17 @@ describe('cache lookup and admission', () => {
     expect(await browse({ resource: 'search', q: 'X-MD', ip: '1.2.3.4' })).toMatchObject({ cache: 'miss' })
   })
 
+  test('a retained live page takes priority over web snippets during an outage', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockRejectedValue(new ConvertError(503, 'down', 'search_unavailable'))
+    vi.mocked(searchFirecrawlStatuses).mockRejectedValue(new ConvertError(503, 'down', 'firecrawl_network'))
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
+  })
+
   test('only shared outages can serve matching expired search pages, without extending their lifetime', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const start = Date.now()
@@ -688,12 +697,12 @@ describe('profile pages', () => {
     expect(replies.posts?.map((p) => p.id?.slice(-1))).toEqual(['1', '2'])
     const originals = await browse({ resource: 'profile', handle: 'ada', nocache: true })
     expect(originals.posts?.map((p) => p.id?.slice(-1))).toEqual(['1'])
-    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', REAL, 100, { browse: true, withReplies: true, retries: 2 })
+    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', REAL, 100, { browse: true, withReplies: false, retries: 2 })
   })
 
   test('an older conversation parent does not displace a newer original at the page boundary', async () => {
     vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada' })
-    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(new ConvertError(503, 'down', 'upstream_unavailable')).mockResolvedValue({ results: [
       { ...mine(1), created_timestamp: 100 },
       { ...mine(3), created_timestamp: 300, replying_to_status: [mine(1).id] },
       { ...mine(2), created_timestamp: 200 },
@@ -701,8 +710,10 @@ describe('profile pages', () => {
     const input = { resource: 'profile', handle: 'ada', limit: 1, nocache: true }
     const first = await browse(input)
     expect(first.posts?.[0].id).toBe(mine(2).id)
+    expect(first.nextCursor).toBe('profile:mixed:@1')
     const second = await browse({ ...input, cursor: first.nextCursor })
     expect(second.posts?.[0].id).toBe(mine(1).id)
+    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', undefined, 100, { browse: true, withReplies: true, retries: 2 })
   })
 
   test('assembles up to 100 posts from several upstream pages and cuts exactly at the limit', async () => {

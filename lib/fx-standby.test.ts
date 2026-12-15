@@ -22,6 +22,22 @@ test('an explicit suspension wins before the slower connection lookup returns st
   await check
 })
 
+test('a slow healthy primary never hedges to the standby', async () => {
+  vi.useFakeTimers()
+  vi.resetModules()
+  vi.stubEnv('FXTWITTER_BASE_URL', 'https://primary.example')
+  const single = await import('./fxtwitter.js')
+  vi.unstubAllEnvs()
+  const fetch = vi.fn(() => new Promise<Response>(resolve => {
+    setTimeout(() => resolve(Response.json({ results: [] })), 1000)
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const pending = single.fetchFxConnections('ada', 'followers')
+  await vi.advanceTimersByTimeAsync(1100)
+  await pending
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 test('a browse standby recovers reads without receiving search queries or bulk walks', async () => {
   const standby: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {

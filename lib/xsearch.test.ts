@@ -104,7 +104,7 @@ describe('searchXStatuses', () => {
     expect(fetchSearchTweets).toHaveBeenCalledTimes(2)
   })
 
-  test('refunds failed public and keyed searches, but counts every upstream attempt', async () => {
+  test('charges failed public and keyed lookups once even when both sessions fail', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-09-07T12:00:00Z'))
     fetchSearchTweets.mockRejectedValue(new Error('timeout'))
@@ -112,14 +112,27 @@ describe('searchXStatuses', () => {
     vi.setSystemTime(Date.now() + 30_000)
     await expect(searchXStatuses('q', 'latest', undefined, 20, { kind: 'key', id: 'k', limit: 1 })).rejects.toMatchObject({ status: 503 })
     const counters = [accountIpKey('ip'), ACCOUNT_PUBLIC_COUNTER, accountKeyKey('k'), 'xsearch:session:a', 'xsearch:session:b']
-    expect((await peekRateLimit(counters, ACCOUNT_WINDOW_SEC)).current).toEqual([0, 0, 0, 2, 2])
+    expect((await peekRateLimit(counters, ACCOUNT_WINDOW_SEC)).current).toEqual([1, 1, 1, 2, 2])
+    vi.setSystemTime(Date.now() + 30_000)
+    await expect(searchXStatuses('q', 'latest', undefined, 20, { kind: 'key', id: 'k', limit: 1 })).rejects.toMatchObject({ status: 429 })
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(4)
+  })
+
+  test('a rejected query does not retry or cool down other sessions', async () => {
+    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status: 400 }), {})).mockResolvedValue({ tweets: [] })
+    await expect(searchXStatuses('q', 'latest', 'invalid', 20, 'ip')).rejects.toMatchObject({ status: 503 })
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(1)
+    resetXSessions(sessions)
+    await searchXStatuses('ok', 'latest', undefined, 20, 'another')
+    expect(healthyAccountCount()).toBe(2)
   })
 
   test('stops calling X once the per-session budget (40 per 15 min, 2 sessions) is spent', async () => {
     fetchSearchTweets.mockResolvedValue({ tweets: [] })
     for (let i = 0; i < 80; i += 1) await searchXStatuses('q', 'latest')
     expect(fetchSearchTweets).toHaveBeenCalledTimes(80)
-    await expect(searchXStatuses('q', 'latest')).rejects.toMatchObject({ code: 'search_unavailable' })
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'ip')).rejects.toMatchObject({ code: 'search_unavailable' })
+    expect((await peekRateLimit([accountIpKey('ip'), ACCOUNT_PUBLIC_COUNTER], ACCOUNT_WINDOW_SEC)).current).toEqual([0, 0])
     expect(fetchSearchTweets).toHaveBeenCalledTimes(80)
   })
 
