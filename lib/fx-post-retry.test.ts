@@ -111,10 +111,10 @@ describe('FxTwitter post read retries', () => {
     expect(result.body).toContain('Ranked reply body')
     expect(calls).toEqual([
       'https://primary.example/2/thread/200',
+      'https://primary.example/2/conversation/200?ranking_mode=recency',
       'https://standby.example/2/thread/200',
       'https://primary.example/2/status/200',
       'https://primary.example/2/status/100',
-      'https://primary.example/2/conversation/200?ranking_mode=recency',
     ])
   })
 
