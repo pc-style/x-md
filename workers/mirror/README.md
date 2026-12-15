@@ -16,6 +16,17 @@ header so incomplete primary-source posts do not count as full conversions.
 On a miss, the in-process origin emits its own conversion event; the edge does
 not emit one.
 
+### Legacy cache entries
+
+Pre-release entries in `xmd-production-v1` lack `X-Conversion-Degraded`.
+An incomplete FxTwitter result can therefore count as `full` for up to
+one hour after rollout with the default TTL (3600 seconds from the last
+legacy cache write). The edge uses the origin's `s-maxage` as the entry's
+`max-age`, so a `CACHE_TTL_SECONDS` override changes that window.
+`CACHE_PERSIST=0` disables disk caching, not this edge cache. Bumping the
+production cache version at rollout avoids reusing legacy entries, at the
+cost of cold misses.
+
 ## Deploying (owner only)
 
 1. Run `bun install --frozen-lockfile`, `bun run test` and `bun run build` at
