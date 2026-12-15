@@ -82,7 +82,6 @@ export default defineConfig({
       '/sdk',
       '/agents',
       '/mcp',
-      '/self-hosting',
     ],
     // Blume prefixes navigation links with /docs; step back to the site root.
     actions: [{ label: 'Website', href: '/../' }],

@@ -26,10 +26,6 @@ Every page here is available as Markdown: append `.md` to the URL, or send `Acce
 - [Error catalogue](https://mdfromx.com/docs/errors.md): every machine `code` an RFC 9457 problem document can carry, and the recovery for each.
 - [Versioning and deprecation](https://mdfromx.com/docs/versioning.md): what `/api/v1` promises, and the `Deprecation` and `Sunset` headers that announce a change.
 
-## Operating x.md
-
-- [Self-hosting](https://mdfromx.com/docs/self-hosting.md): environment variables, providers, and deploying your own instance.
-
 ## Elsewhere
 
 - OpenAPI 3.1 description: https://mdfromx.com/openapi.json

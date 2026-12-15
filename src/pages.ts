@@ -106,7 +106,7 @@ export function aboutHtml(chrome: ChromeData = {}): string {
           product, and it is <strong>not affiliated with, endorsed by, or connected to X Corp</strong>.
           The entire source is public and MIT-licensed, so you can read exactly what the service does, open
           an issue when it is wrong, or
-          <a href="/docs/self-hosting">deploy your own copy</a> and run the same host swap on your own
+          <a href="${REPO}#self-host">deploy your own copy</a> and run the same host swap on your own
           domain. Development happens in the open in the repository.
         </p>
 
@@ -295,7 +295,7 @@ export function privacyHtml(chrome: ChromeData = {}): string {
         <ul>
           <li>Send <strong>DNT: 1</strong>, <strong>Sec-GPC: 1</strong>, or <strong>X-Xmd-Archive-Opt-Out: 1</strong> with a request, or set the <strong>__Host-xmd_archive_optout=1</strong> cookie: archive capture is skipped and the homepage and docs analytics do not initialise.</li>
           <li>Use <strong>?nocache=true</strong> to bypass the application cache for a request.</li>
-          <li>Block the third-party requests listed below, or run the service yourself &mdash; a <a href="/docs/self-hosting">self-hosted deployment</a> with no analytics variables configured sends nothing anywhere unless an agent calls the MCP <strong>submit_feedback</strong> tool.</li>
+          <li>Block the third-party requests listed below, or run the service yourself &mdash; a <a href="${REPO}#self-host">self-hosted deployment</a> with no analytics variables configured sends nothing anywhere unless an agent calls the MCP <strong>submit_feedback</strong> tool.</li>
         </ul>
 
         <h2>Third parties</h2>
@@ -356,7 +356,7 @@ export function termsHtml(chrome: ChromeData = {}): string {
           slowed, restricted, or shut down without notice. Rate limits exist to keep scarce upstream
           capacity available to everyone; do not attempt to circumvent them, and do not use the service for
           bulk or firehose collection. If you need guaranteed capacity or stability,
-          <a href="/docs/self-hosting">run your own deployment</a> &mdash; that is what the licence is for.
+          <a href="${REPO}#self-host">run your own deployment</a> &mdash; that is what the licence is for.
         </p>
 
         <h2>Your responsibilities</h2>

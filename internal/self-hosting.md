@@ -1,12 +1,4 @@
----
-title: Self-hosting
-description: Run the service and its documentation from the same Vercel project.
-seo:
-  description: Run x.md locally with Bun and deploy to Vercel. Configure the API, docs, search providers, shared counters, and post archives.
-sidebar:
-  order: 8
-  icon: server
----
+# Self-hosting x.md
 
 ## Run locally
 
@@ -27,25 +19,6 @@ vercel --prod
 ```
 
 The build generates Blume docs, then the Vite landing page into `dist`. The included Vercel configuration serves `/docs`, the static assets, and the API rewrites together.
-
-<FileTree>
-
-- docs/
-  - index.mdx
-  - (api)/
-    - posts.mdx
-    - search.mdx
-    - profiles.mdx
-    - pagination.mdx
-    - responses.mdx
-    - reliability.mdx
-    - meta.ts
-  - agents.mdx
-  - self-hosting.mdx
-- blume.config.ts
-- theme.css
-
-</FileTree>
 
 ## Live search provider
 

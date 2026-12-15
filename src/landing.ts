@@ -387,10 +387,6 @@ Markdown has become the dominant file format used by agents to communicate with 
           <a href="#convert" class="btn-primary h-[52px] px-7 text-[15px]">Convert a post</a>
           <a href="https://github.com/pc-style/x-md" target="_blank" rel="noreferrer" class="btn-ghost h-[52px] px-7 text-[15px]">Star on GitHub</a>
         </div>
-        <p class="mt-8 text-[14px] text-ink-3">
-          MIT-licensed. Fork it, deploy to Vercel, and the same swap works on
-          <a href="/docs/self-hosting" class="font-medium text-accent hover:text-accent-deep">your own domain</a>.
-        </p>
         ${hostMark}
       </div>
     </section>

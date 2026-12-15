@@ -29,8 +29,7 @@ Currency: USD. Last updated: 2026-09-08. Canonical source:
 | Keyed | $0 | none | A project that outgrew the public search allowance | Everything in Public, plus a per-key share of the account search pool | Per-key allowance per 15 minutes, set when the key is issued; issued by hand, not self-serve |
 | Self-hosted | $0 | none | Anyone who wants their own limits, providers, or private deployment | The full source under MIT | Your infrastructure, your provider keys, your bill |
 
-There is no enterprise tier, no seat count, no SLA, and no support contract. If
-you need any of those, self-host: `git clone https://github.com/pc-style/x-md`.
+There is no enterprise tier, no seat count, no SLA, and no support contract.
 
 ## Usage rules
 
@@ -77,8 +76,8 @@ you need any of those, self-host: `git clone https://github.com/pc-style/x-md`.
 2. Hitting `429` repeatedly on legitimate interactive use? Open an issue at
    <https://github.com/pc-style/x-md/issues> describing the workload and ask
    about a key.
-3. Need capacity, privacy, or control beyond that? Self-host; the guide is at
-   [/docs/self-hosting](https://mdfromx.com/docs/self-hosting).
+3. Need capacity, privacy, or control beyond that? See the
+   [repository](https://github.com/pc-style/x-md#self-host).
 
 ## Change policy
 
