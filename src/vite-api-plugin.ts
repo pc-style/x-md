@@ -1,7 +1,9 @@
 import { upstreamHealth } from '../lib/upstream-health.js'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import type { Connect } from 'vite'
+import { statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { defaultAllowedOrigins, type Plugin } from 'vite'
 import { browse, browseResponse, type BrowseResource } from '../lib/browse'
 import { adminAuthorized, adminConfigured } from '../lib/admin'
@@ -535,7 +537,51 @@ function handleApiNotFound(url: URL, req: IncomingMessage, res: ServerResponse):
   return true
 }
 
-function installConvertMiddleware(middlewares: Connect.Server) {
+/** The page rewrites from vercel.json, which production applies ahead of the `/:handle` route. */
+const PAGES: Record<string, string> = {
+  '/about': '/about.html',
+  '/contact': '/contact.html',
+  '/privacy': '/privacy.html',
+  '/terms': '/terms.html',
+  '/admin': '/admin.html',
+}
+
+/** Where `bun run docs:dev` serves the docs; Blume's own Vite owns them in dev. */
+const DOCS_DEV_URL = process.env.DOCS_DEV_URL ?? 'http://localhost:4321'
+
+/**
+ * Blume's dev pages load their modules from root paths (/@vite/client, /@fs,
+ * /_astro) that this server answers for the landing page, so the docs cannot
+ * be proxied through it. Send the browser to the docs server instead, and say
+ * so plainly when that server is not running.
+ */
+async function handleDocs(url: URL, req: IncomingMessage, res: ServerResponse, publicDir: string): Promise<boolean> {
+  if (url.pathname !== '/docs' && !url.pathname.startsWith('/docs/')) return false
+  // Files committed under public/docs (llms.txt) are this server's to serve.
+  if (statSync(join(publicDir, url.pathname), { throwIfNoEntry: false })?.isFile()) return false
+  const target = new URL(url.pathname + url.search, DOCS_DEV_URL)
+  // Only Blume answering its docs root counts; a 404 or 503 there is some other service, or a proxy in front of a stopped one.
+  const running = await fetch(new URL('/docs', DOCS_DEV_URL), { method: 'HEAD', signal: AbortSignal.timeout(2000) }).then(
+    (response) => response.ok,
+    () => false,
+  )
+  if (running) {
+    res.statusCode = 302
+    res.setHeader('Location', target.href)
+    res.end()
+    return true
+  }
+  res.statusCode = 503
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.end(
+    req.method === 'HEAD'
+      ? undefined
+      : `The docs dev server is not running at ${DOCS_DEV_URL}. Start it with \`bun run docs:dev\`, or set DOCS_DEV_URL to where it runs.\n`,
+  )
+  return true
+}
+
+function installConvertMiddleware(middlewares: Connect.Server, options: { publicDir?: string }) {
   middlewares.use((req, res, next) => {
     void (async () => {
       try {
@@ -543,7 +589,14 @@ function installConvertMiddleware(middlewares: Connect.Server) {
           next()
           return
         }
-        const url = applyVersionedRoutes(new URL(req.url, 'http://localhost'))
+        const requested = new URL(req.url, 'http://localhost')
+        const page = PAGES[requested.pathname.replace(/\/$/, '')]
+        if (page) {
+          req.url = page + requested.search
+          next()
+          return
+        }
+        const url = applyVersionedRoutes(requested)
         const handled =
           (await handleAdmin(url, req, res)) ||
           (await handleApiIndex(url, req, res)) ||
@@ -552,6 +605,7 @@ function installConvertMiddleware(middlewares: Connect.Server) {
           (await handleConvert(url, req, res)) ||
           (await handleImport(url, req, res)) ||
           (await handleBrowse(url, req, res)) ||
+          (options.publicDir !== undefined && (await handleDocs(url, req, res, options.publicDir))) ||
           handleApiNotFound(url, req, res)
         if (!handled) next()
       } catch (error) {
@@ -573,10 +627,11 @@ export function apiDevPlugin(): Plugin {
       preview: { cors: { origin: defaultAllowedOrigins, preflightContinue: true } },
     }),
     configureServer(server) {
-      installConvertMiddleware(server.middlewares)
+      installConvertMiddleware(server.middlewares, { publicDir: server.config.publicDir })
     },
+    // The preview serves the built docs from dist, as production does.
     configurePreviewServer(server) {
-      installConvertMiddleware(server.middlewares)
+      installConvertMiddleware(server.middlewares, {})
     },
   }
 }
