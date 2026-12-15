@@ -206,8 +206,11 @@ export async function getCached<T>(key: string): Promise<{ value: T; status: Cac
     }
 
     // Keep the expired copy from this lookup so an outage needs no second Redis read.
-    const retained = shared ?? disk
-    if (retained && isTimestamp(retained.retainUntil) && retained.retainUntil > Date.now() && retained.storedAt > (memory.get(key)?.storedAt ?? -1)) {
+    const now = Date.now()
+    const retained = [shared, disk]
+      .filter((entry): entry is CacheEnvelope<T> => !!entry && isTimestamp(entry.retainUntil) && entry.retainUntil > now)
+      .sort((a, b) => b.storedAt - a.storedAt)[0]
+    if (retained && retained.storedAt > (memory.get(key)?.storedAt ?? -1)) {
       touchMemory(key, retained)
       pruneMemory()
     }
@@ -225,13 +228,15 @@ export function getStale<T>(key: string): { value: T; storedAt: number } | undef
   }
 }
 
-export async function setCached<T>(key: string, value: T, ttl = ttlMs(), retainMs = 0): Promise<void> {
-  const storedAt = Date.now()
+/** `fetchedAt` dates the value from when its fill began, so stale copies report and age from the upstream read. */
+export async function setCached<T>(key: string, value: T, ttl = ttlMs(), retainMs = 0, fetchedAt = Date.now()): Promise<void> {
+  const now = Date.now()
+  const retainUntil = fetchedAt + retainMs
   const entry: CacheEnvelope<T> = {
     value,
-    storedAt,
-    expiresAt: storedAt + ttl,
-    retainUntil: retainMs > ttl ? storedAt + retainMs : undefined,
+    storedAt: fetchedAt,
+    expiresAt: now + ttl,
+    retainUntil: retainUntil > now + ttl ? retainUntil : undefined,
   }
 
   touchMemory(key, entry)
@@ -255,8 +260,8 @@ export interface WithCacheOptions {
   defer?: (write: Promise<void>) => void
   /** Serve a stored entry without waiting on `admission`; only a miss is gated. */
   ungatedHits?: boolean
-  /** Total lifetime including time available only through getStale. */
-  retainMs?: number
+  /** Total lifetime including time available only through getStale, decided per value. */
+  retainFor?: (value: unknown) => number | undefined
 }
 
 /**
@@ -304,8 +309,9 @@ export async function withCache<T>(
   if (hit) return hit
 
   const value = await singleFlight(fills, fillKey, async (release) => {
+    const fetchedAt = Date.now()
     const value = await fn()
-    const write = setCached(key, value, ttlFor?.(value) ?? ttlMs(), options.retainMs)
+    const write = setCached(key, value, ttlFor?.(value) ?? ttlMs(), options.retainFor?.(value), fetchedAt)
     // setCached publishes hot memory synchronously. New callers must read its
     // expiry instead of joining this value while a slow durable write finishes.
     release()

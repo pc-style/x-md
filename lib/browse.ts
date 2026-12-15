@@ -555,7 +555,7 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     const profile = await profileLookup.catch(async error => {
       const { FxAccountMissingError } = await import('./fxtwitter.js')
       if (!(error instanceof FxAccountMissingError && error.evidence === 'inferred') &&
-          !(error instanceof ConvertError && error.code === 'upstream_unavailable')) throw error
+          !(error instanceof ConvertError && ['upstream_unavailable', 'upstream_rate_limited', 'fxtwitter_network'].includes(error.code ?? ''))) throw error
       const timeline = await listLookup.catch(() => undefined)
       const author = timeline?.results.find(post => post.author?.screen_name?.toLowerCase() === handle.toLowerCase())?.author
       if (!author || author.protected) throw error
@@ -645,10 +645,10 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     ? JSON.stringify([caller.kind, caller.kind === 'key' ? caller.id : caller.ip ?? ''])
     : undefined
   const allowStale = search && !truthy(input.require_live) && !truthy(input.nocache)
+  const servable = (value: BrowsePayload) => !value.degraded && !value.warnings?.length && !!(value.posts?.length || value.users?.length)
   const retainedPage = () => {
     const stale = allowStale ? getStale<BrowsePayload>(key) : undefined
-    const value = stale?.value
-    return value && !value.degraded && !value.warnings?.length && (value.posts?.length || value.users?.length) ? stale : undefined
+    return stale && servable(stale.value) ? stale : undefined
   }
   const cached = await withCache(
     key,
@@ -659,7 +659,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     // The in-process copy is stored at once; the shared write is best-effort
     // and nothing in this response depends on it, so the caller does not wait
     // out its round trip. waitUntil keeps the function alive until it lands.
-    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits, retainMs: allowStale ? SEARCH_RETENTION_MS : undefined },
+    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits, retainFor: allowStale ? (value) => (servable(value as BrowsePayload) ? SEARCH_RETENTION_MS : undefined) : undefined },
   ).catch((error: unknown) => {
     const outage = error instanceof SharedSearchCapacityError || (error instanceof ConvertError && error.code === 'search_unavailable')
     if (!allowStale || !outage) throw error

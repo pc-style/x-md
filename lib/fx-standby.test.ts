@@ -87,3 +87,14 @@ test('a bulk walk still reports a page that went missing after a short answer', 
   vi.stubGlobal('fetch', answers())
   await expect(fetchFxProfileStatuses('ada', 'c', 100, { browse: true, retries: 2 })).resolves.toMatchObject({ results: [{ id: '21' }] })
 })
+
+test('cooling primaries leave a first-page miss on the standby retryable on the mixed timeline', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const { host, pathname } = new URL(url)
+    if (host !== 'standby.example') return new Response('busy', { status: 500 })
+    if (pathname.endsWith('/statuses')) return Response.json({ code: 404 }, { status: 404 })
+    return Response.json({ results: [] })
+  }))
+  await fetchFxConnections('ada', 'followers')
+  await expect(fetchFxProfileStatuses('ada', undefined, 100, { browse: true, retries: 2 })).rejects.toMatchObject({ code: 'upstream_unavailable' })
+})

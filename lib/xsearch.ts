@@ -317,9 +317,6 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
   const candidates = sessionStates()
     .filter((state) => readyAt(state) <= now)
     .sort((a, b) => readyAt(a) - readyAt(b))
-  if (candidates.length === 0) {
-    throw new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
-  }
 
   // Charge the caller once per search (numbered page walks call this once per page).
   // Checked before any account budget so rejected callers cannot consume account quota.
@@ -378,7 +375,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined
-      await kv().set(`${state.healthKey}:${kind}`, String(state[kind]), ttl).catch(() => {
+      await kv().setDeadline(`${state.healthKey}:${kind}`, state[kind]).catch(() => {
         console.warn('[xsearch] could not share session cooldown')
       })
       console.warn(`[xsearch] session ${state.session.id} ${kind}: ${detail}`)

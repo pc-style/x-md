@@ -495,3 +495,13 @@ test('defer: a miss is answered once hot memory holds the value, and the durable
   await deferred[0]
   expect(store.size).toBe(1)
 })
+
+test('a retained page is dated from when its fill began', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const start = Date.now()
+  await withCache('slow', false, async () => { vi.setSystemTime(start + 5000); return 'v' }, () => 600_000, undefined, { retainFor: () => 3600_000 })
+  vi.setSystemTime(start + 605_000)
+  expect(getStale('slow')).toEqual({ value: 'v', storedAt: start })
+  vi.setSystemTime(start + 3600_000)
+  expect(getStale('slow')).toBeUndefined()
+})

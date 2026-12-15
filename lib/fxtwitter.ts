@@ -44,6 +44,11 @@ function pickFxBaseAvoiding(avoid: readonly string[], fallback?: string): string
   return undefined
 }
 
+function hasReadyBase(avoid: readonly string[], fallback?: string): boolean {
+  const now = Date.now()
+  return [...FX_BASES, ...(fallback ? [fallback] : [])].some((base) => !avoid.includes(base) && (coolUntil.get(base) ?? 0) <= now)
+}
+
 /** Test hook. */
 export function resetFxPool(): void {
   coolUntil.clear()
@@ -537,7 +542,7 @@ export async function fetchFxProfileStatuses(
       try {
         data = await gate(async () => {
           if (won) return undefined
-          base = pickFxBaseAvoiding(missed, fallback) ?? pickFxBase()
+          base = pickFxBaseAvoiding(missed, fallback) ?? pickFxBaseAvoiding([], fallback) ?? pickFxBase()
           requests += 1
           return fxFetchJson<Partial<FxListResponse<FxTweet>>>(path, signal, base)
         })
@@ -550,7 +555,8 @@ export async function fetchFxProfileStatuses(
         }
         if (error instanceof ConvertError && error.code === 'not_found') {
           if (base) missed.push(base)
-          if (attempt + 1 < attempts && (cursor || missed.length < FX_BASES.length + Number(!!fallback))) continue
+          // A first page tries each ready base once; a cooling base would only answer "cooling down".
+          if (attempt + 1 < attempts && (cursor || hasReadyBase(missed, fallback))) continue
           // Bulk walks must still see a missing page so the import reports truncation.
           if (options.browse && best.results.length) return { kind: 'short', best }
           if (!cursor) return { kind: 'error', error: new ConvertError(503, 'X profile timeline could not be resolved upstream. Retry shortly.', 'upstream_unavailable', 30) }

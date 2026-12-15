@@ -127,6 +127,16 @@ describe('searchXStatuses', () => {
     expect(healthyAccountCount()).toBe(2)
   })
 
+  test('an exhausted allowance answers 429 even while every session cools down', async () => {
+    fetchSearchTweets.mockRejectedValue(new Error('timeout'))
+    const key = { kind: 'key', id: 'spent', limit: 1 } as const
+    await expect(searchXStatuses('q', 'latest', undefined, 20, key)).rejects.toMatchObject({ status: 503 })
+    await expect(searchXStatuses('q', 'latest', undefined, 20, key)).rejects.toMatchObject({ status: 429 })
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'fresh')).rejects.toMatchObject({ status: 503 })
+    expect((await peekRateLimit([accountIpKey('fresh')], ACCOUNT_WINDOW_SEC)).current).toEqual([0])
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(2)
+  })
+
   test('stops calling X once the per-session budget (40 per 15 min, 2 sessions) is spent', async () => {
     fetchSearchTweets.mockResolvedValue({ tweets: [] })
     for (let i = 0; i < 80; i += 1) await searchXStatuses('q', 'latest')

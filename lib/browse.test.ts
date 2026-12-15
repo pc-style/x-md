@@ -93,6 +93,11 @@ describe('browse', () => {
     await expect(browse({ ...input, limit: 1 })).rejects.toMatchObject({ status: 404 })
     vi.mocked(fetchFxProfile).mockRejectedValueOnce(new FxAccountMissingError('explicit'))
     await expect(browse(input)).rejects.toMatchObject({ status: 404 })
+    // A pooled base's 5xx or network failure is just as ambiguous as a lone base's.
+    for (const code of ['upstream_rate_limited', 'fxtwitter_network']) {
+      vi.mocked(fetchFxProfile).mockRejectedValueOnce(new ConvertError(503, 'down', code))
+      await expect(browse(input)).resolves.toMatchObject({ profile: { screen_name: 'Ada' } })
+    }
   })
 
   test('a missing account is a 404 even when its timeline fails first', async () => {
@@ -593,7 +598,10 @@ describe('cache lookup and admission', () => {
     // Nothing was stored for the denied caller: an admitted request still goes to the provider.
     expect(await browse({ resource: 'search', q: 'hello', ip: '1.2.3.4' }, { admission: Promise.resolve(true) })).toMatchObject({ cache: 'miss', source: 'fxtwitter' })
     expect(searchFxStatuses).toHaveBeenCalledTimes(1)
-    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil, retainMs: 3600_000 })
+    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil, retainFor: expect.any(Function) })
+    // Only a page the outage fallback could serve is kept past its TTL.
+    const { retainFor } = vi.mocked(withCache).mock.lastCall![5]!
+    expect([{ posts: [post] }, { posts: [] }, { posts: [post], degraded: true }, { posts: [post], warnings: ['x'] }].map(retainFor!)).toEqual([3600_000, undefined, undefined, undefined])
   })
 
   test('a cached result still waits for admission and is withheld from a denied caller', async () => {
