@@ -1,0 +1,141 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+
+process.env.FXTWITTER_BASE_URL = 'https://primary.example'
+process.env.FXTWITTER_BROWSE_FALLBACK = 'https://standby.example'
+const { convertTweet } = await import('./converter.js')
+const { fetchFxStatus, resetFxPool } = await import('./fxtwitter.js')
+
+const url = 'https://x.com/ada/status/200'
+const parent = { id: '100', text: 'Parent post body', author: { screen_name: 'ada' } }
+const focal = {
+  id: '200',
+  text: 'Focal post body',
+  author: { screen_name: 'ada' },
+  article: { title: 'Full article', content: { blocks: [{ text: 'Article body from FxTwitter' }] } },
+  quote: { id: '300', text: 'Quoted post body', author: { screen_name: 'eve' } },
+}
+const miss = () => Response.json({ code: 404, message: 'NOT_FOUND' }, { status: 404 })
+const unavailable = () => new Response('Unavailable', { status: 503 })
+const throttled = () => new Response('Slow down', { status: 429, headers: { 'retry-after': '30' } })
+
+function convert(thread: 'off' | 'full' = 'off') {
+  return convertTweet({ url, thread, replies: 'off', nocache: true, full: true })
+}
+
+beforeEach(resetFxPool)
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('FxTwitter post read retries', () => {
+  test.each([
+    ['timeout', () => {
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort(new DOMException('Timed out', 'TimeoutError')))
+      return () => new Response(null)
+    }],
+    ['429', () => throttled],
+    ['503', () => unavailable],
+    ['unclear not-found', () => miss],
+    ['empty payload', () => () => Response.json({ code: 200 })],
+  ])('recovers full Markdown after a status %s', async (_label, prepareFailure) => {
+    const fail = prepareFailure()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      calls.push(input)
+      init?.signal?.throwIfAborted()
+      return new URL(input).host === 'primary.example' ? fail() : Response.json({ status: focal })
+    }))
+
+    const result = await convert()
+    expect(result).toMatchObject({ source: 'fxtwitter', warnings: [], format: 'markdown' })
+    expect(result.body).toContain('## Full article\n\nArticle body from FxTwitter')
+    expect(result.body).toContain('> Quoted post body')
+    expect(calls).toEqual(['https://primary.example/2/status/200', 'https://standby.example/2/status/200'])
+  })
+
+  test.each(['404', 'empty payload'])('recovers the full thread after a thread %s', async (failure) => {
+    const fetchMock = vi.fn(async (input: string) => new URL(input).host === 'primary.example'
+      ? failure === '404' ? miss() : Response.json({ thread: [] })
+      : Response.json({ thread: [parent, focal] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await convert('full')
+    expect(result).toMatchObject({ source: 'fxtwitter', warnings: [], postCount: 2 })
+    expect(result.body).toContain('Parent post body')
+    expect(result.body).toContain('Article body from FxTwitter')
+    expect(fetchMock.mock.calls).toEqual([['https://primary.example/2/thread/200', expect.anything()], ['https://standby.example/2/thread/200', expect.anything()]])
+  })
+
+  test('recovers a missing parent from the standby without refetching the focal post', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      calls.push(input)
+      if (input.endsWith('/thread/200')) {
+        return Response.json({ thread: [{ ...focal, replying_to: { status: '100' } }] })
+      }
+      return new URL(input).host === 'primary.example' ? miss() : Response.json({ status: parent })
+    }))
+
+    const result = await convert('full')
+    expect(result.posts.map((post) => post.context)).toEqual(['parent', 'post'])
+    expect(result.body).toContain('Parent post body')
+    expect(calls).toEqual([
+      'https://primary.example/2/thread/200',
+      'https://primary.example/2/status/100',
+      'https://standby.example/2/status/100',
+    ])
+  })
+
+  test.each([true, false])('a parent miss paired with an outage stays retryable (primary missed: %s)', async (primaryMissed) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      if (input.endsWith('/thread/200')) {
+        return Response.json({ thread: [{ ...focal, replying_to: { status: '100' } }] })
+      }
+      return (new URL(input).host === 'primary.example') === primaryMissed ? miss() : unavailable()
+    }))
+
+    await expect(convert('full')).rejects.toMatchObject(primaryMissed
+      ? { status: 503, code: 'upstream_rate_limited' }
+      : { status: 502, code: 'upstream_error' })
+  })
+
+  test('a private post is authoritative and never asks the standby', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(convert()).rejects.toMatchObject({ code: 'private_tweet' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('a miss on both bases still falls back to syndication, with only one backup attempt', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const host = new URL(input).host
+      calls.push(host)
+      return host === 'cdn.syndication.twimg.com' ? Response.json({}) : miss()
+    }))
+
+    await expect(convert()).rejects.toMatchObject({ status: 404, code: 'syndication_empty' })
+    expect(calls).toEqual(['primary.example', 'standby.example', 'cdn.syndication.twimg.com'])
+  })
+
+  test('a healthy standby can serve reads while the primary cools, but not while it is cooling too', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      calls.push(input)
+      return new URL(input).host === 'primary.example' || input.endsWith('/201')
+        ? throttled()
+        : Response.json({ status: focal })
+    }))
+
+    await expect(fetchFxStatus('200')).resolves.toMatchObject(focal)
+    await expect(fetchFxStatus('201')).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+    await expect(fetchFxStatus('202')).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+    expect(calls).toEqual([
+      'https://primary.example/2/status/200',
+      'https://standby.example/2/status/200',
+      'https://standby.example/2/status/201',
+    ])
+  })
+})

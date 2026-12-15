@@ -331,6 +331,9 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   try { data = await response.json() as FxApiResponse } catch {
     throw new ConvertError(502, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new ConvertError(502, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
+  }
 
   if (data.message === 'PRIVATE_TWEET') {
     throw new ConvertError(404, 'Post is private and cannot be fetched.', 'private_tweet')
@@ -366,10 +369,6 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   }
 
   return data as T
-}
-
-async function fxFetch(path: string): Promise<FxApiResponse> {
-  return fxFetchJson<FxApiResponse>(path)
 }
 
 function encodeQuery(params: Record<string, string | number | undefined>): string {
@@ -749,13 +748,50 @@ export async function fetchFxConnections(
   return { results: data.results ?? [], cursor: data.cursor }
 }
 
-export async function fetchFxStatus(id: string): Promise<FxTweet> {
-  const data = await fxFetch(`2/status/${encodeURIComponent(id)}`)
-  const tweet = pickTweet(data)
-  if (!tweet) {
-    throw new ConvertError(404, 'Post not found.', 'not_found')
+class FxPostPayloadMissingError extends ConvertError {
+  constructor() {
+    super(404, 'Post not found.', 'not_found')
   }
-  return tweet
+}
+
+function isFxPostReadFailure(error: unknown): boolean {
+  return error instanceof ConvertError && (
+    error.code === 'fxtwitter_network' ||
+    error.code === 'upstream_unavailable' ||
+    error.code === 'upstream_rate_limited' ||
+    error.code === 'not_found' ||
+    error.code === 'partial_upstream_failure' ||
+    error.code === 'fxtwitter_error'
+  )
+}
+
+async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T | undefined): Promise<T> {
+  const read = async (base: string) => {
+    const post = getPost(await fxFetchJson<FxApiResponse>(path, undefined, base))
+    if (post === undefined) throw new FxPostPayloadMissingError()
+    return post
+  }
+  const first = pickFxBaseAvoiding([], browseFallback) ?? pickFxBase()
+  try {
+    return await read(first)
+  } catch (error) {
+    if (!isFxPostReadFailure(error)) throw error
+    const second = pickFxBaseAvoiding([first], browseFallback)
+    if (!second) throw error
+    try {
+      return await read(second)
+    } catch (backupError) {
+      // A miss on one base and an outage on the other don't establish that a
+      // known parent is gone. Preserve the retryable failure in either order.
+      if (backupError instanceof ConvertError && backupError.code === 'not_found' &&
+        error instanceof ConvertError && error.code !== 'not_found') throw error
+      throw backupError
+    }
+  }
+}
+
+export async function fetchFxStatus(id: string): Promise<FxTweet> {
+  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet)
 }
 
 /** The known parent could not be fetched; retry rather than drop the context. */
@@ -816,13 +852,17 @@ export async function fetchFxConversationChain(
 }
 
 export async function fetchFxThread(id: string): Promise<FxTweet[]> {
-  const data = await fxFetch(`2/thread/${encodeURIComponent(id)}`)
-  if (data.thread?.length) {
-    return data.thread.map(normalizeTweet)
+  try {
+    return await readFxPost(`2/thread/${encodeURIComponent(id)}`, (data) => {
+      if (Array.isArray(data.thread) && data.thread.length > 0) return data.thread.map(normalizeTweet)
+      // The thread endpoint also returns the focal status when no thread is available.
+      const tweet = pickTweet(data)
+      return tweet?.id === id ? [tweet] : undefined
+    })
+  } catch (error) {
+    if (!(error instanceof FxPostPayloadMissingError)) throw error
+    return [await fetchFxStatus(id)]
   }
-  // The thread endpoint also returns the focal status when no thread is available.
-  const tweet = pickTweet(data)
-  return [tweet?.id === id ? tweet : await fetchFxStatus(id)]
 }
 
 export type FxReplyRanking = 'likes' | 'recency'
