@@ -40,6 +40,7 @@ export type ConvertProgress = { stage: 'validation' | 'fetch' } | { stage: 'rend
 export interface ConvertSuccess {
   body: string
   warnings: string[]
+  degraded?: true
   canonicalUrl: string
   format: OutputFormat
   postCount: number
@@ -217,7 +218,7 @@ function renderSnapshot(
   compact: boolean,
 ): ConvertPayload {
   const warnings: string[] = []
-  const { tweets, source, fetchedAt } = snapshot
+  const { tweets, source, fetchedAt, gaps } = snapshot
 
   let posts = tweets
   if (thread.mode === 'full' && posts.length > thread.limit) {
@@ -233,6 +234,8 @@ function renderSnapshot(
       `Fetched via ${source} fallback — threads, full articles, and quotes may be limited.`,
     )
   }
+  const incomplete = gaps?.length ? `Incomplete conversion — missing ${gaps.join(', ')}.` : undefined
+  if (incomplete) warnings.push(incomplete)
 
   const body = renderThreadMarkdown(posts, {
     format: format === 'json' ? 'markdown' : format,
@@ -242,9 +245,10 @@ function renderSnapshot(
   })
 
   return {
-    body,
+    body: incomplete ? `${body}\n\n> ${incomplete}` : body,
     fetchedAt,
     warnings,
+    degraded: incomplete || source !== 'fxtwitter' ? true : undefined,
     canonicalUrl,
     format,
     postCount: posts.length,
@@ -272,7 +276,7 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
   options.onProgress?.({ stage: 'fetch' })
 
   const cacheKey = buildCacheKey({
-    v: 7,
+    v: 8,
     resource: 'post-snapshot',
     id,
     handle: handle.toLowerCase(),

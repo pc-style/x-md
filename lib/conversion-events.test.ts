@@ -94,6 +94,15 @@ test('reports a bypassed HEAD and a disconnected response without duplicating ev
   ])
 })
 
+test('reports an incomplete FxTwitter result as degraded on misses and hits', async () => {
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets: [post], source: 'fxtwitter', gaps: ['article body'] })
+  for (const cache of ['miss', 'hit']) {
+    expect(await convert({ url: postUrl })).toEqual([
+      expect.objectContaining({ outcome: 'degraded', stage: 'complete', source: 'fxtwitter', status: 200, cache }),
+    ])
+  }
+})
+
 test('distinguishes request, validation and provider failures', async () => {
   const query = { url: postUrl }
   const errors = { outcome: 'error', cache: null }

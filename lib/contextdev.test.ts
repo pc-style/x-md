@@ -35,6 +35,7 @@ describe('fetchContextDevStatus', () => {
       id: '123',
       url: 'https://x.com/alice/status/123',
       text: 'Real post body',
+      truncated: true,
       author: { name: 'alice', screen_name: 'alice', url: 'https://x.com/alice' },
     })
 
@@ -44,6 +45,13 @@ describe('fetchContextDevStatus', () => {
     expect(fetchMock.mock.calls[0][1]).toMatchObject({
       headers: expect.objectContaining({ Authorization: 'Bearer ctxt_secret_test' }),
     })
+  })
+
+  test('rejects a scrape that resolved to a different post', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      success: true, url: 'https://x.com/bob/status/456', markdown: 'wrong post',
+    }))))
+    await expect(fetchContextDevStatus('alice', '123')).rejects.toMatchObject({ code: 'contextdev_mismatched_post' })
   })
 
   test.each([

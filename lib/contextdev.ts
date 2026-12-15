@@ -2,6 +2,7 @@ import { providerFetch, reportProviderResponse } from './server-events.js'
 import { ConvertError } from './errors.js'
 import type { FxTweet } from './fxtwitter.js'
 import { extractStatusTextFromMarkdown } from './scrape-text.js'
+import { statusId } from './post-completeness.js'
 
 const CONTEXT_DEV_MARKDOWN_API = 'https://api.context.dev/v1/web/scrape/markdown'
 const UA = 'x-md/1.0'
@@ -62,12 +63,18 @@ export async function fetchContextDevStatus(handle: string, id: string): Promise
     throw new ConvertError(502, 'Context.dev returned empty content.', 'contextdev_empty')
   }
 
-  const text = extractStatusTextFromMarkdown(markdown, id) ?? markdown.slice(0, 2000)
+  const extracted = extractStatusTextFromMarkdown(markdown, id, true)
+  const sourceId = statusId(payload.url)
+  if ((sourceId && sourceId !== id) || (sourceId !== id && extracted === undefined)) {
+    throw new ConvertError(502, 'Context.dev did not return the requested post.', 'contextdev_mismatched_post')
+  }
+  const text = extracted ?? extractStatusTextFromMarkdown(markdown, id) ?? markdown.slice(0, 2000)
 
   return {
     id,
     url: canonicalUrl,
     text,
+    ...(extracted === undefined ? { truncated: true } : {}),
     author: { name: handle, screen_name: handle, url: `https://x.com/${handle}` },
   }
 }

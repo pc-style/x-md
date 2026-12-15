@@ -13,6 +13,7 @@ interface MarkdownConversion {
   stage: 'request' | 'validation' | 'fetch' | 'render' | 'complete'
   source?: FetchSource
   cache?: CacheStatus
+  degraded?: true
 }
 
 interface Context {
@@ -119,10 +120,10 @@ export function trackMarkdownConversion(): MarkdownConversion {
 function captureMarkdownConversion(state: Context, req: VercelRequest, status: number | null): void {
   const conversion = state.markdownConversion
   if (!conversion) return
-  const { stage, source, cache } = conversion
+  const { stage, source, cache, degraded } = conversion
   capture('markdown_conversion_completed', {
     route: 'convert',
-    outcome: status !== 200 || stage !== 'complete' ? 'error' : source === 'fxtwitter' ? 'full' : 'degraded',
+    outcome: status !== 200 || stage !== 'complete' ? 'error' : degraded ? 'degraded' : 'full',
     stage, source: source ?? null, cache: cache ?? null, status,
     origin_backend: 'vercel',
     edge_hint: req.headers['cf-ray'] ? 'cloudflare' : null,

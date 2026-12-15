@@ -93,4 +93,27 @@ describe('markdown output', () => {
     expect(output).toContain('[animated_gif](https://video.twimg.com/tweet_video/A.mp4)')
     expect(output).toContain('![animated_gif thumbnail](https://pbs.twimg.com/tweet_video_thumb/A.jpg)')
   })
+
+  test('renders the article body inside its quote, preserving nested blockquotes', () => {
+    const output = renderThreadMarkdown([{
+      id: '1', text: 'Quoting this', quote: {
+        id: '9', text: 'An article', article: {
+          title: 'Article title', preview_text: 'Teaser',
+          content: { blocks: [{ text: 'Full article body' }, { type: 'blockquote', text: 'Indented within the article' }] },
+        },
+      },
+    }], { format: 'markdown', userinfo: 'off', canonicalUrl: 'https://x.com/root/status/1', compact: true })
+    expect(output).toContain('> ## Article title')
+    expect(output).toContain('> Full article body')
+    expect(output).toContain('> > Indented within the article')
+    expect(output).not.toContain('Teaser')
+  })
+
+  test('renders a thumbnail without claiming it is playable', () => {
+    const output = renderThreadMarkdown([{
+      id: '1', media: { videos: [{ type: 'video', url: 'https://pbs.twimg.com/thumb.jpg' }] },
+    }], { format: 'markdown', userinfo: 'off', canonicalUrl: 'https://x.com/root/status/1', compact: true })
+    expect(output).toContain('![video thumbnail](https://pbs.twimg.com/thumb.jpg)')
+    expect(output).not.toContain('[video](')
+  })
 })

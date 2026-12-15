@@ -24,7 +24,9 @@ beforeEach(async () => {
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({
       text: 'A real post', id_str: '123',
-      success: true, markdown: 'A real post', data: { markdown: 'A real post' },
+      success: true,
+      markdown: 'A real post', url: 'https://x.com/alice/status/123',
+      data: { markdown: 'A real post', metadata: { sourceURL: 'https://x.com/alice/status/123' } },
     }))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

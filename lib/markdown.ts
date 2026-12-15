@@ -1,4 +1,5 @@
 import { articleToMarkdown } from './article-markdown.js'
+import { playbackUrl } from './post-completeness.js'
 import type { FxAuthor, FxMedia, FxMediaItem, FxPoll, FxTweet } from './fxtwitter.js'
 import type { OutputFormat } from './converter.js'
 
@@ -21,8 +22,9 @@ function renderMedia(media?: FxMedia): string[] {
   const lines: string[] = []
   for (const item of mediaItems(media)) {
     const type = (item.type ?? '').toLowerCase()
-    const url = item.url ?? item.thumbnail_url
-    const thumb = item.thumbnail_url ?? item.url
+    const motion = ['video', 'gif', 'animated_gif'].includes(type)
+    const url = motion ? playbackUrl(item) : item.url ?? item.thumbnail_url
+    const thumb = item.thumbnail_url ?? (motion && !url ? item.url : undefined)
     if (!url && !thumb) continue
 
     if (type === 'photo' || type === 'image') {
@@ -36,7 +38,7 @@ function renderMedia(media?: FxMedia): string[] {
         item.bitrate != null ? `${item.bitrate}bps` : undefined,
       ].filter((part): part is string => Boolean(part))
       if (details.length) lines.push(`> Video: ${details.join(' · ')}`)
-      const variants = item.variants?.filter((variant) => variant.url)
+      const variants = item.variants?.filter(variant => playbackUrl({ ...item, url: variant.url, format: variant.content_type, variants: undefined, formats: undefined }))
       if (variants?.length) {
         lines.push(`> Variants: ${variants.map((variant) => `[${variant.bitrate ? `${variant.bitrate}bps` : variant.content_type ?? 'MP4'}](${variant.url})`).join(' · ')}`)
       }
@@ -110,6 +112,9 @@ function renderQuote(quote: FxTweet): string[] {
     for (const line of quote.text.split('\n')) {
       lines.push(`> ${line}`)
     }
+  }
+  if (quote.article) {
+    for (const line of articleToMarkdown(quote.article).join('\n').split('\n')) lines.push(`> ${line}`)
   }
   const poll = renderPoll(quote.poll)
   // A blank quote line ends the choice list, so the next line is not part of its last item.

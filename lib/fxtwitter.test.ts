@@ -344,6 +344,14 @@ describe('fetchFxConversationChain', () => {
     expect(result.map((t) => t.id)).toEqual(['100', '200', '300'])
   })
 
+  test('does not append an unrelated parent', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(fxStatusResponse(makeTweet('300')))),
+    ))
+    const focal = makeTweet('200', { replying_to: { status: '100' } })
+    await expect(fetchFxConversationChain('200', focal)).rejects.toMatchObject({ status: 502 })
+  })
+
   test('keeps the focal post in a long parent chain', async () => {
     const chain: Record<string, FxTweet> = {
       '100': makeTweet('100'),

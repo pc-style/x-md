@@ -56,6 +56,7 @@ export function articleToMarkdown(article: FxArticle): string[] {
   if (article.title) lines.push(`## ${escapeText(article.title)}`, '')
   const cover = destination(article.cover_media?.media_info?.original_img_url)
   if (cover) lines.push(`![cover](${cover})`, '')
+  const bodyStart = lines.length
 
   // FxTwitter sends a keyed array, in no particular order, rather than Draft's object map.
   const entities = new Map((article.content?.entityMap ?? []).map(entry => [entry.key, entry.value]))
@@ -84,6 +85,6 @@ export function articleToMarkdown(article: FxArticle): string[] {
     } else lines.push(text)
     lines.push('')
   }
-  if (lines.length === 0 && article.preview_text) lines.push(escapeText(article.preview_text), '')
+  if (lines.length === bodyStart && article.preview_text) lines.push(escapeText(article.preview_text), '')
   return lines
 }

@@ -49,6 +49,26 @@ describe('syndication video mapping', () => {
     expect(tweet.quote?.url).toBeUndefined()
   })
 
+  test('keeps the note and article preview distinguishable from complete bodies', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      id_str: '123', text: 'Preview of a long note', note_tweet: { id: 'note-id' },
+      article: { title: 'An article', preview_text: 'Article teaser' },
+    })))
+    const tweet = await fetchSyndicationStatus('alice', '123')
+    expect(tweet).toMatchObject({ text: 'Preview of a long note', truncated: true })
+    expect(tweet.article?.content).toBeUndefined()
+  })
+
+  test('retains a real streaming variant when no MP4 is available', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      id_str: '123', video: {
+        video_info: { variants: [{ url: 'https://video.twimg.com/clip.m3u8', content_type: 'application/x-mpegURL' }] },
+      },
+    })))
+    const tweet = await fetchSyndicationStatus('alice', '123')
+    expect(tweet.media?.videos?.[0]?.url).toBe('https://video.twimg.com/clip.m3u8')
+  })
+
   test('deduplicates overlapping fallback media projections', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       id_str: '123', text: 'photos', user: { screen_name: 'alice' },

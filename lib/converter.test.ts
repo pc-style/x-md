@@ -282,7 +282,7 @@ describe('snapshot cache key normalisation', () => {
   test('cache key identifies the snapshot, normalized handle, and post-context defaults', async () => {
     await convertTweet({ url: validUrl, thread: 'full' })
     expect(mockedBuildCacheKey).toHaveBeenCalledWith(
-      expect.objectContaining({ v: 7, resource: 'post-snapshot', handle: 'testuser', context: 'full', replies: 'top' }),
+      expect.objectContaining({ v: 8, resource: 'post-snapshot', handle: 'testuser', context: 'full', replies: 'top' }),
     )
   })
 

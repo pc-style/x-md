@@ -7,10 +7,12 @@ import {
   fetchFxConversationReplies,
   fetchFxFullThread,
   fetchFxStatus,
+  fetchFxThread,
   getParentStatusId,
   type FxReplyRanking,
   type FxTweet,
 } from './fxtwitter.js'
+import { expectedQuoteId, fillPostGaps, matchesStatus, normalizePostText, postGaps, type PostCandidate, type PostGap } from './post-completeness.js'
 import { fetchSyndicationStatus } from './syndication.js'
 
 export type FetchSource = 'fxtwitter' | 'syndication' | 'contextdev' | 'firecrawl'
@@ -18,6 +20,7 @@ export type FetchSource = 'fxtwitter' | 'syndication' | 'contextdev' | 'firecraw
 export interface FetchResult {
   tweets: FxTweet[]
   source: FetchSource
+  gaps?: PostGap[]
 }
 
 export type ContextMode = 'full' | 'thread'
@@ -58,7 +61,12 @@ function isHardNotFound(error: unknown): boolean {
   return error instanceof ConvertError && error.code === 'private_tweet'
 }
 
-async function fetchStatusWithFallback(handle: string, id: string): Promise<FetchResult> {
+function withGaps(tweets: FxTweet[], source: FetchSource): FetchResult {
+  const gaps = [...new Set(tweets.flatMap(postGaps))]
+  return gaps.length ? { tweets, source, gaps } : { tweets, source }
+}
+
+async function fetchStatusWithFallback(handle: string, id: string, initial?: FxTweet, alternateThread = true): Promise<FetchResult> {
   const controller = new AbortController()
   let syndication: Promise<FxTweet> | undefined
   const startSyndication = () => {
@@ -69,42 +77,75 @@ async function fetchStatusWithFallback(handle: string, id: string): Promise<Fetc
     return syndication
   }
   // Prepare the free fallback on a slow primary, but never accept it before
-  // the primary fails: it can contain less data or hide a private-post error.
+  // the primary fails or has a gap: it can contain less data or hide a private-post error.
   const hedge = setTimeout(startSyndication, 250)
-  const attempts: Array<() => Promise<FetchResult>> = [
-    async () => ({ tweets: [await fetchFxStatus(id)], source: 'fxtwitter' }),
-    async () => ({ tweets: [await startSyndication()], source: 'syndication' }),
+  const attempts: Array<[FetchSource, () => Promise<FxTweet | undefined>]> = [
+    ['fxtwitter', () => fetchFxStatus(id)],
+    ['syndication', startSyndication],
   ]
 
   if (process.env.CONTEXT_DEV_API_KEY) {
-    attempts.push(async () => ({
-      tweets: [await fetchContextDevStatus(handle, id)],
-      source: 'contextdev',
-    }))
+    attempts.push(['contextdev', () => fetchContextDevStatus(handle, id)])
   }
 
   if (process.env.FIRECRAWL_API_KEY) {
-    attempts.push(async () => ({
-      tweets: [await fetchFirecrawlStatus(handle, id)],
-      source: 'firecrawl',
-    }))
+    attempts.push(['firecrawl', () => fetchFirecrawlStatus(handle, id)])
   }
 
+  let best = initial
+  let source: FetchSource = 'fxtwitter'
   let lastError: unknown
+  let lastSource: FetchSource = 'fxtwitter'
+  const checkedQuotes = new Set([id])
+  const enrichQuote = async (post: PostCandidate): Promise<PostCandidate> => {
+    const quoteId = expectedQuoteId(post)
+    if (!quoteId) return post
+    let quote = matchesStatus(post.quote, quoteId) ? post.quote : undefined
+    if ((!quote || postGaps(quote).length) && !checkedQuotes.has(quoteId) && checkedQuotes.size < 4) {
+      checkedQuotes.add(quoteId)
+      const direct = await Promise.resolve(fetchFxStatus(quoteId)).catch(() => undefined)
+      if (matchesStatus(direct, quoteId)) {
+        const candidate = normalizePostText(direct)
+        quote = quote ? fillPostGaps(quote, candidate) : candidate
+      }
+    }
+    if (quote && postGaps(quote).length) quote = await enrichQuote(quote)
+    return quote !== post.quote ? { ...post, quoted_status_id_str: quoteId, quote } : post
+  }
 
-  const sources: FetchSource[] = ['fxtwitter', 'syndication', ...(process.env.CONTEXT_DEV_API_KEY ? ['contextdev' as const] : []), ...(process.env.FIRECRAWL_API_KEY ? ['firecrawl' as const] : [])]
   try {
-    for (const [index, attempt] of attempts.entries()) {
+    if (best) best = await enrichQuote(best)
+    for (const [index, [provider, attempt]] of attempts.entries()) {
+      if (best && !postGaps(best).length) break
       try {
-        const result = await attempt()
-        // Only a fallback that actually served the request counts as used.
-        if (index > 0) trackFallback(sources[index - 1], sources[index], lastError instanceof ConvertError && lastError.code?.endsWith('_empty') ? 'primary_empty' : 'primary_error')
-        return result
+        const post = await attempt()
+        if (!matchesStatus(post, id)) {
+          throw new ConvertError(502, 'Provider did not return the requested post.', `${provider}_mismatched_post`)
+        }
+        const candidate = normalizePostText(post)
+        const improved = best ? fillPostGaps(best, candidate) : candidate
+        if (improved !== best && index > 0) {
+          trackFallback(lastSource, provider, !lastError || (lastError instanceof ConvertError && lastError.code?.endsWith('_empty')) ? 'primary_empty' : 'primary_error')
+        }
+        if (!best) source = provider
+        best = await enrichQuote(improved)
       } catch (error) {
         // An out-of-credits skip says nothing about the post; keep the real failure.
         if (error instanceof ConvertError && error.code === 'firecrawl_unavailable') continue
         lastError = error
         if (isHardNotFound(error)) throw error
+      }
+      lastSource = provider
+      if (provider === 'syndication' && alternateThread &&
+        (best ? postGaps(best).length : lastError instanceof ConvertError && lastError.code?.endsWith('_mismatched_post'))) {
+        const thread = await Promise.resolve(fetchFxThread(id)).catch(() => undefined)
+        const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, id))
+        if (focal) {
+          const improved = best ? fillPostGaps(best, focal) : focal
+          const enriched = await enrichQuote(improved)
+          if (!best || (enriched !== best && !postGaps(enriched).length)) source = 'fxtwitter'
+          best = enriched
+        }
       }
     }
   } finally {
@@ -112,6 +153,7 @@ async function fetchStatusWithFallback(handle: string, id: string): Promise<Fetc
     controller.abort(UPSTREAM_CANCELLED)
   }
 
+  if (best) return withGaps([best], source)
   throw lastError instanceof ConvertError
     ? lastError
     : new ConvertError(502, 'All fetch providers failed.', 'all_providers_failed')
@@ -132,30 +174,34 @@ export async function fetchPosts(
   try {
     // Optional replies share the provider's cooldown. Finish mandatory parent
     // discovery first so an early reply 429 cannot silently truncate context.
-    const assembledThread = await fetchFxFullThread(id)
+    const assembledThread = (await fetchFxFullThread(id)).filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
+    const focal = assembledThread.find(post => matchesStatus(post, id))
+    if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+    const result = postGaps(focal).length ? await fetchStatusWithFallback(handle, id, focal, false) : undefined
+    const enrichedThread = result ? assembledThread.map(post => post === focal ? result.tweets[0] : post) : assembledThread
     const thread = contextMode === 'thread'
-      ? focalAuthorThread(assembledThread, id, handle)
-      : assembledThread
+      ? focalAuthorThread(enrichedThread, id, handle)
+      : enrichedThread
     if (repliesMode === 'off' || contextMode === 'thread') {
-      return { tweets: annotateAndDedupe(thread, id, []), source: 'fxtwitter' }
+      return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
     }
 
     const ranking: FxReplyRanking = repliesMode === 'recent' ? 'recency' : 'likes'
     const replies = (await fetchFxConversationReplies(id, ranking, 10).catch(() => [])) ?? []
-    return { tweets: annotateAndDedupe(thread, id, replies), source: 'fxtwitter' }
+    return withGaps(annotateAndDedupe(thread, id, replies.map(normalizePostText)), 'fxtwitter')
   } catch (error) {
     if (isHardNotFound(error) || error instanceof ParentContextThrottleError) throw error
   }
 
-  const result = await fetchStatusWithFallback(handle, id)
+  const result = await fetchStatusWithFallback(handle, id, undefined, false)
   // FxTwitter served the post but not its thread, and no fallback warning says
   // the context is limited: walk the known parents, which fails retryably
   // rather than returning a complete-looking single post.
   const focal = result.tweets[0]
   if (result.source === 'fxtwitter' && focal && getParentStatusId(focal)) {
-    const chain = await fetchFxConversationChain(id, focal)
+    const chain = (await fetchFxConversationChain(id, focal)).map(normalizePostText)
     const thread = contextMode === 'thread' ? focalAuthorThread(chain, id, handle) : chain
-    return { tweets: annotateAndDedupe(thread, id, []), source: 'fxtwitter' }
+    return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
   }
   return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
 }

@@ -7,6 +7,7 @@ vi.mock('./fxtwitter.js', async (importOriginal) => ({
   fetchFxConversationReplies: vi.fn(),
   fetchFxFullThread: vi.fn(),
   fetchFxStatus: vi.fn(),
+  fetchFxThread: vi.fn(),
 }))
 
 vi.mock('./syndication.js', () => ({
@@ -22,10 +23,11 @@ vi.mock('./firecrawl.js', () => ({
 }))
 
 import { fetchPosts } from './tweet-fetch.js'
-import { fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus } from './fxtwitter.js'
+import { fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
 import { fetchSyndicationStatus } from './syndication.js'
 import { fetchContextDevStatus } from './contextdev.js'
 import { fetchFirecrawlStatus } from './firecrawl.js'
+import type { PostCandidate } from './post-completeness.js'
 
 const ORIGINAL_CONTEXT_KEY = process.env.CONTEXT_DEV_API_KEY
 const ORIGINAL_FIRECRAWL_KEY = process.env.FIRECRAWL_API_KEY
@@ -228,14 +230,106 @@ describe('fetchPosts provider fallbacks', () => {
 
   test('thread=full still starts with FxTwitter full thread before fallback chain', async () => {
     process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
-    vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: '1', text: 'thread' }])
+    vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: '1', text: 'thread' }, { id: '123', text: 'focal' }])
 
     const result = await fetchPosts('alice', '123', 'full')
 
-    expect(result).toEqual({ tweets: [{ id: '1', text: 'thread', context: 'thread' }], source: 'fxtwitter' })
+    expect(result).toEqual({ tweets: [{ id: '1', text: 'thread', context: 'parent' }, { id: '123', text: 'focal', context: 'post' }], source: 'fxtwitter' })
     expect(fetchFxFullThread).toHaveBeenCalledWith('123')
     expect(fetchFxStatus).not.toHaveBeenCalled()
     expect(fetchContextDevStatus).not.toHaveBeenCalled()
+  })
+
+  test('discards mismatched status and thread payloads without merging or rendering them', async () => {
+    vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: 'other', text: 'wrong thread' }])
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: 'other', text: 'wrong post' })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', text: 'requested post' })
+    const result = await fetchPosts('alice', '123', 'full')
+    expect(result).toEqual({ tweets: [{ id: '123', text: 'requested post', context: 'post' }], source: 'syndication' })
+    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+  })
+
+  test('fails when neither provider proves the requested identity', async () => {
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '123', url: 'https://x.com/bob/status/456' })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ text: 'unknown post' })
+    await expect(fetchPosts('alice', '123', 'off')).rejects.toMatchObject({ code: 'syndication_mismatched_post' })
+  })
+
+  test('fills truncated text without replacing primary metrics or author', async () => {
+    const full = 'The start of a long note and everything that comes after it.'
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '123', text: 'The start of a long note…', truncated: true, likes: 8 })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', text: full, likes: 3 })
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0]).toMatchObject({ text: full, likes: 8 })
+    expect(result.gaps).toBeUndefined()
+    expect(fetchFxThread).not.toHaveBeenCalled()
+  })
+
+  test('uses the full note payload before deciding whether to fall back', async () => {
+    const candidate: PostCandidate = {
+      id: '123', text: 'short preview', truncated: true,
+      note_tweet: { note_tweet_results: { result: { text: 'Full long-form text supplied in note_tweet.' } } },
+    }
+    vi.mocked(fetchFxStatus).mockResolvedValue(candidate)
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0].text).toBe('Full long-form text supplied in note_tweet.')
+    expect(result.gaps).toBeUndefined()
+    expect(fetchSyndicationStatus).not.toHaveBeenCalled()
+  })
+
+  test('fills a syndication article preview from the richer thread endpoint', async () => {
+    const blocks = [{ text: 'Opening paragraph' }, { text: 'The missing paragraphs' }]
+    vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'FX status down'))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({
+      id: '123', article: { title: 'Title', preview_text: 'Opening paragraph', content: { blocks: blocks.slice(0, 1) } },
+    })
+    vi.mocked(fetchFxThread).mockResolvedValue([{ id: '123', article: { content: { blocks } } }])
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0].article).toMatchObject({ title: 'Title', content: { blocks } })
+    expect(result.gaps).toBeUndefined()
+  })
+
+  test('fetches the missing quote by its own status ID', async () => {
+    vi.mocked(fetchFxStatus).mockResolvedValueOnce({ id: '123', text: 'my post', quoted_status_id_str: '456' })
+      .mockResolvedValueOnce({ id: '456', text: 'full quote' })
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0].quote).toMatchObject({ id: '456', text: 'full quote' })
+    expect(result.gaps).toBeUndefined()
+    expect(fetchFxStatus).toHaveBeenNthCalledWith(2, '456')
+  })
+
+  test('fills quote.article from the quoted status rather than replacing the parent', async () => {
+    const article = { title: 'Title', preview_text: 'Preview', content: { blocks: [{ text: 'Full body' }] } }
+    vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: '123', text: 'my post', quote: { id: '456', article: { title: 'Title', preview_text: 'Preview' } } }])
+    vi.mocked(fetchFxStatus).mockResolvedValueOnce({ id: '456', article })
+    const result = await fetchPosts('alice', '123', 'full')
+    expect(result.tweets[0]).toMatchObject({ text: 'my post', quote: { id: '456', article } })
+    expect(result.gaps).toBeUndefined()
+    expect(fetchSyndicationStatus).not.toHaveBeenCalled()
+  })
+
+  test('fills real video playback without mistaking a thumbnail for a video', async () => {
+    const thumbnail_url = 'https://pbs.twimg.com/video_thumb/image.jpg'
+    const baseVideo = { type: 'video', url: thumbnail_url, thumbnail_url }
+    const url = 'https://video.twimg.com/123/main.mp4'
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '123', text: 'post', media: { all: [baseVideo], videos: [baseVideo] } })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', media: { videos: [{ type: 'video', thumbnail_url, variants: [{ url }] }] } })
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0].media?.all?.[0]).toMatchObject({ url, thumbnail_url, variants: [{ url }] })
+    expect(result.tweets[0].media?.videos?.[0]).toMatchObject({ url, thumbnail_url })
+    expect(result.gaps).toBeUndefined()
+  })
+
+  test('keeps irreparable fields marked even when providers return a valid ID', async () => {
+    vi.mocked(fetchFxStatus).mockResolvedValueOnce({
+      id: '123', text: 'the excerpt', truncated: true, quoted_status_id_str: '456',
+      article: { title: 'Title', preview_text: 'Only a preview' },
+      media: { videos: [{ type: 'video', url: 'https://img/thumb.jpg', variants: [{ url: 'https://img/thumb.jpg' }] }] },
+    }).mockResolvedValueOnce({ id: '789', text: 'wrong quote' })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', text: 'unrelated body' })
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result).toMatchObject({ source: 'fxtwitter', tweets: [{ text: 'the excerpt' }], gaps: ['long-form text', 'article body', 'quoted post', 'video playback'] })
+    expect(result.tweets[0].quote).toBeUndefined()
   })
 
   test('appends top replies in API order, caps, dedupes, and labels context', async () => {

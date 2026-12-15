@@ -161,3 +161,16 @@ test('duplicate author handles cannot hide malformed metadata in a cached snapsh
   expect(recovered.posts.map(post => post.id)).toEqual(['2', '3'])
   expect(fetchPosts).toHaveBeenCalledTimes(2)
 })
+
+test('warns about an incomplete primary result on both fresh and cached conversions', async () => {
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets, source: 'fxtwitter', gaps: ['article body', 'video playback'] })
+  const fresh = await read()
+  const cached = await read({ format: 'json' })
+  expect(fresh.cache).toBe('miss')
+  expect(cached.cache).toBe('hit')
+  for (const result of [fresh, cached]) {
+    expect(result.degraded).toBe(true)
+    expect(result.warnings).toContain('Incomplete conversion — missing article body, video playback.')
+    expect(result.body).toContain('> Incomplete conversion — missing article body, video playback.')
+  }
+})

@@ -3,6 +3,7 @@ import { ConvertError } from './errors.js'
 import { kv } from './kv.js'
 import type { FxTweet } from './fxtwitter.js'
 import { extractStatusTextFromMarkdown } from './scrape-text.js'
+import { statusId } from './post-completeness.js'
 
 const FIRECRAWL_API = 'https://api.firecrawl.dev/v1/scrape'
 const FIRECRAWL_SEARCH_API = 'https://api.firecrawl.dev/v2/search'
@@ -167,7 +168,7 @@ export async function searchFirecrawlStatuses(queryText: string, feed: string, l
 
 interface FirecrawlResponse {
   success?: boolean
-  data?: { markdown?: string; metadata?: { description?: string } }
+  data?: { markdown?: string; metadata?: { description?: string; sourceURL?: string; url?: string } }
   error?: string
 }
 
@@ -222,12 +223,18 @@ export async function fetchFirecrawlStatus(handle: string, id: string): Promise<
     throw new ConvertError(502, 'Firecrawl returned empty content.', 'firecrawl_empty')
   }
 
-  const text = extractStatusTextFromMarkdown(markdown, id) ?? payload.data?.metadata?.description ?? markdown.slice(0, 2000)
+  const extracted = extractStatusTextFromMarkdown(markdown, id, true)
+  const sourceId = statusId(payload.data?.metadata?.sourceURL ?? payload.data?.metadata?.url)
+  if ((sourceId && sourceId !== id) || (sourceId !== id && extracted === undefined)) {
+    throw new ConvertError(502, 'Firecrawl did not return the requested post.', 'firecrawl_mismatched_post')
+  }
+  const text = extracted ?? extractStatusTextFromMarkdown(markdown, id) ?? payload.data?.metadata?.description ?? markdown.slice(0, 2000)
 
   return {
     id,
     url: canonicalUrl,
     text,
+    ...(extracted === undefined ? { truncated: true } : {}),
     author: { name: handle, screen_name: handle, url: `https://x.com/${handle}` },
   }
 }

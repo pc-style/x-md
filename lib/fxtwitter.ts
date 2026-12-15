@@ -1,5 +1,6 @@
 import { providerFetch, reportProviderResponse, trackUpstream } from './server-events.js'
 import { ConvertError, ParentContextThrottleError } from './errors.js'
+import { matchesStatus } from './post-completeness.js'
 
 /**
  * Upstream pool. `FXTWITTER_BASE_URL` is one base URL or a comma-separated
@@ -782,7 +783,7 @@ export async function fetchFxConversationChain(
   id: string,
   focal?: FxTweet,
 ): Promise<FxTweet[]> {
-  const seeded = focal?.id === id
+  const seeded = matchesStatus(focal, id)
   const walked: FxTweet[] = seeded ? [focal] : []
   const seen = new Set<string>(seeded ? [id] : [])
   let currentId: string | undefined = seeded ? getParentStatusId(focal) : id
@@ -791,9 +792,13 @@ export async function fetchFxConversationChain(
     if (seen.has(currentId)) break
     seen.add(currentId)
 
+    const hasContext = walked.length > 0
     try {
       const tweet = await fetchFxStatus(currentId)
       walked.push(tweet)
+      if (!matchesStatus(tweet, currentId)) {
+        throw new ConvertError(502, 'Provider did not return the requested parent post.', 'fxtwitter_mismatched_post')
+      }
       currentId = getParentStatusId(tweet)
     } catch (error) {
       if (error instanceof ConvertError && error.code === 'private_tweet') throw error
@@ -801,7 +806,7 @@ export async function fetchFxConversationChain(
       // provider says nothing about the parent: surface a retryable failure
       // instead of returning a complete-looking, truncated thread.
       if (error instanceof ConvertError && error.code === 'not_found') break
-      if (walked.length === 0) throw error
+      if (!hasContext) throw error
       throw parentContextError(error)
     }
   }
