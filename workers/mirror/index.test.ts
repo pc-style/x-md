@@ -38,6 +38,10 @@ function context() {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.stubEnv('X_MD_REQUIRE_API_KEY', '')
+  vi.stubEnv('VERCEL_ENV', env.VERCEL_ENV)
+  vi.stubEnv('XMD_WORKER', '1')
+  vi.stubEnv('POSTHOG_HOST', env.POSTHOG_HOST)
+  vi.stubEnv('POSTHOG_PROJECT_TOKEN', env.POSTHOG_PROJECT_TOKEN)
   vi.stubGlobal('caches', { open: open.mockResolvedValue({ match, put }) })
   vi.stubGlobal('fetch', send.mockResolvedValue(new Response()))
   match.mockResolvedValue(cached())
@@ -75,7 +79,8 @@ test('serves a Markdown HIT without waiting for its one conversion event', async
       timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       properties: {
         route: 'convert', outcome: 'full', stage: 'complete', cache: 'hit', source: 'fxtwitter',
-        status: 200, origin_backend: 'vercel', edge_hint: 'cloudflare', environment: 'production',
+        status: 200, origin_backend: 'cloudflare', edge_hit: true, edge_hint: 'cloudflare', environment: 'production',
+        $lib: 'x-md-server', runtime: 'worker',
         $process_person_profile: false, $geoip_disable: true, $ip: null,
       },
     }],
@@ -91,10 +96,20 @@ test.each([
   match.mockResolvedValueOnce(cached('text/markdown', source, status))
   const ctx = context()
   const response = await worker.fetch(request(path), env, ctx)
-  expect(response.status).toBe(200)
+  expect(response.status).toBe(status)
   expect(response.headers.get('X-Xmd-Edge')).toBe('HIT')
   await ctx.waitUntil.mock.calls[0][0]
   expect(JSON.parse(send.mock.calls[0][1].body).batch[0].properties).toMatchObject({ source, status, outcome })
+})
+
+test('retains the degraded classification for incomplete primary-source hits', async () => {
+  const hit = cached()
+  hit.headers.set('X-Conversion-Degraded', 'true')
+  match.mockResolvedValueOnce(hit)
+  const ctx = context()
+  await worker.fetch(request(), env, ctx)
+  await ctx.waitUntil.mock.calls[0][0]
+  expect(JSON.parse(send.mock.calls[0][1].body).batch[0].properties.outcome).toBe('degraded')
 })
 
 test('rewrites a MISS to origin without emitting an edge conversion event', async () => {

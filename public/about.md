@@ -64,7 +64,7 @@ x.md is built and maintained by one independent developer, pcstyle
 product, and it is **not affiliated with, endorsed by, or connected to X Corp**.
 The entire source is public and MIT-licensed, so you can read exactly what the
 service does, open an issue when it is wrong, or
-[deploy your own copy](https://mdfromx.com/docs/self-hosting) and run the same
+[deploy your own copy](https://github.com/pc-style/x-md#self-host) and run the same
 host swap on your own domain. Development happens in the open in the repository.
 
 ## Where to go next

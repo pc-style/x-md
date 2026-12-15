@@ -10,36 +10,26 @@ and in-process call to the separate `dist/origin.js` module.
 Only a cached Markdown response routed to `/api/convert` emits
 `markdown_conversion_completed` at the edge, after a lookup but before any
 origin dispatch. Delivery runs in `ctx.waitUntil` and cannot delay the
-response. The event uses the cached status and source and keeps PR #199's
-`origin_backend: vercel` dimension for compatibility with the origin event.
+response. Worker events use `origin_backend: cloudflare`. Cache hits carry
+`edge_hit: true` and use the cached status, source and `X-Conversion-Degraded`
+header so incomplete primary-source posts do not count as full conversions.
 On a miss, the in-process origin emits its own conversion event; the edge does
 not emit one.
 
-The edge uses PR #199's source-based classification. On current `main`,
-PR #200 can also mark incomplete FxTwitter conversions as degraded. The origin
-does not expose that flag in cached response headers, so such edge hits still
-count as full until the origin provides that metadata.
-
 ## Deploying (owner only)
 
-1. From current `main` including PR #199, run `bun run build` at the repo root to
-   produce the static assets in `dist/`. Build the separate Worker origin
-   bundle and place it at `workers/mirror/dist/origin.js`. **There is no
-   checked-in script for this bundle** and the site build does not create it.
-   Use the existing Cloudflare origin build/adapter (or recover it before
-   deploying). The bundle must export a default Worker handler with
-   `fetch(request)` and a named `digestOf` export, and must run the current
-   `api/convert.ts` and its finish-time telemetry inside the Worker. The deployed
-   origin bundle predates PR #199; reusing it would leave cache misses out of
-   the success rate.
+1. Run `bun install --frozen-lockfile`, `bun run test` and `bun run build` at
+   the repo root. Wrangler's build hook bundles `origin.ts` with `origin.toml`
+   into `workers/mirror/dist/origin.js` before packaging the edge entry point.
+   The default target is staging. Production requires `--env production`.
 2. Check the Cloudflare account, existing Cloudflare for SaaS routes in
    `pcstyle.dev`, `ASSETS` routing settings, and `FX` service binding. Carry over
-   the existing Worker secrets listed in [wrangler.toml](wrangler.toml):
+   the existing Worker secrets for each environment separately:
    `FIRECRAWL_API_KEY`, `KV_REST_API_TOKEN`, `KV_REST_API_URL`, `X_MD_ADMIN_TOKEN`,
    and `X_SEARCH_SESSIONS_JSON`. Production also needs `POSTHOG_PROJECT_TOKEN`
    for the same project as origin. Do not put secrets in the repo or deploy logs.
-3. From this directory, use `bunx wrangler@4 deploy --dry-run --env mirror` to
-   check packaging, then `bunx wrangler@4 deploy --env mirror` to stage on
+3. From the repo root, use `bunx wrangler@4.173.1 deploy -c workers/mirror/wrangler.toml --dry-run` to
+   check packaging, then remove `--dry-run` for an approved staging deployment on
    `x-md-mirror`. Request the same public Markdown status twice with an identical
    `Accept` header, allowing the background cache write to finish between the
    requests. Check that the second response is an `X-Xmd-Edge: HIT` and the
@@ -52,7 +42,10 @@ count as full until the origin provides that metadata.
    Check that the HIT adds one event with `cache=hit` and that the edge does not
    add an event for the MISS. Do not point staging or this local smoke test at
    the production PostHog project.
-5. After approval, run `bunx wrangler@4 deploy` without an environment to
-   deploy `x-md-production`. Verify the same MISS/HIT sequence on a production
+5. With the public `VITE_POSTHOG_KEY` available, run `bun run build:worker:production`
+   and repeat the dry run with `--env production`. Review [rollback.md](rollback.md)
+   and verify the existing routes separately. After approval, run
+   `bun run deploy:worker:production` from the repo root to deploy `x-md-production`.
+   Verify the same MISS/HIT sequence on a production
    route and check the PostHog event stream before relying on the daily success
    rate. No Worker deployment is needed to run the Vitest tests.

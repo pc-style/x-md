@@ -1,12 +1,4 @@
----
-title: Self-hosting
-description: Run the service and its documentation from the same Vercel project.
-seo:
-  description: Run x.md locally with Bun and deploy to Vercel. Configure the API, docs, search providers, shared counters, and post archives.
-sidebar:
-  order: 8
-  icon: server
----
+# Self-hosting x.md
 
 ## Run locally
 
@@ -27,25 +19,6 @@ vercel --prod
 ```
 
 The build generates Blume docs, then the Vite landing page into `dist`. The included Vercel configuration serves `/docs`, the static assets, and the API rewrites together.
-
-<FileTree>
-
-- docs/
-  - index.mdx
-  - (api)/
-    - posts.mdx
-    - search.mdx
-    - profiles.mdx
-    - pagination.mdx
-    - responses.mdx
-    - reliability.mdx
-    - meta.ts
-  - agents.mdx
-  - self-hosting.mdx
-- blume.config.ts
-- theme.css
-
-</FileTree>
 
 ## Live search provider
 
@@ -102,7 +75,11 @@ PostHog is optional. Connect its Vercel Marketplace integration to the productio
 
 Production API functions send a `request_completed` event with the route category, method, HTTP status, duration in milliseconds, application-cache result, key-validation status, public/key access, and degraded-search flag. Use these for request volume by endpoint, error and `429` rates, latency percentiles, and application-cache hit rate. Failed requests also send `request_failed` with the error class and the raised error code (for example `firecrawl_error`). A request's events, including `request_completed` and `request_failed`, go to PostHog in one batch call when the response finishes, in the background with a three-second timeout; failures do not change API responses. Events recorded after that flush go in their own call. `endpoint_called` is the exception: it is sent on arrival, so a function that crashes or times out is still counted. The high-volume events are sampled and carry `sample_rate`, so weight their counts by its inverse: `endpoint_called` is kept for one request in ten, and each `cache_hit` and `cache_miss` is kept one time in ten on its own. Volume and cache hit rate stay exact on `request_completed`.
 
-`request_completed` events contain no search text, URLs, client IPs, bearer tokens, or key labels. Verified keys use a pseudonymous ID derived from their internal ID and the PostHog project token; rotating that token changes the pseudonyms. Public requests all share the `anonymous` ID. Each `request_completed` also carries `caller_id`: the key pseudonym for verified keys, otherwise a hash of the client IP under a salt derived from the server's Redis token (`KV_REST_API_TOKEN` or `UPSTASH_REDIS_REST_TOKEN`) that changes every UTC day, so you can count unique callers per day but not link them across days. Without that token there is no anonymous `caller_id`. Person profiles, geolocation enrichment, and session replay are not enabled by this instrumentation.
+For search, media, and quota breakdowns, filter `request_completed` by `feed_type`, `media_type`, or `policy`. These properties replace the separate `search_executed`, `media_resolved`, and `rate_limit_applied` events.
+
+`request_completed` events contain no search text, URLs, client IPs, bearer tokens, or key labels. Verified keys use a pseudonymous ID derived from their internal ID and the PostHog project token; rotating that token changes the pseudonyms. Public requests all share the `x-md:public` ID. Each `request_completed` also carries `caller_id`: the key pseudonym for verified keys, otherwise a hash of the client IP under a salt derived from the server's Redis token (`KV_REST_API_TOKEN` or `UPSTASH_REDIS_REST_TOKEN`) that changes every UTC day, so you can count unique callers per day but not link them across days. Without that token there is no anonymous `caller_id`. Person profiles, geolocation enrichment, and session replay are not enabled by this instrumentation.
+
+Each completed call to a registered MCP tool also sends `$mcp_tool_call` with the tool name, server and protocol versions, duration, and outcome. The server assigns a fresh session ID per call and omits arguments, results, client identifiers, and error messages. Count these sessions as calls, not users.
 
 These statistics cover completed function responses, not requests served by Vercel's CDN, aborted requests, or platform errors before the handler runs. They are not billing-grade totals. Local development, previews, admin routes, and CORS preflights are excluded. Redis remains the source of truth for live limits and capacity; PostHog is only for historical analysis.
 

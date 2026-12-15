@@ -419,7 +419,7 @@
       "displayName": "x.md llms-full.txt",
       "type": "text/plain",
       "url": "https://mdfromx.com/llms-full.txt",
-      "description": "The complete x.md documentation concatenated into one plain-text document: parameters, pagination, response fields, errors, limits, caching, and self-hosting.",
+      "description": "The complete x.md documentation concatenated into one plain-text document: parameters, pagination, response fields, errors, limits, and caching.",
       "tags": [
         "llms-txt",
         "documentation",

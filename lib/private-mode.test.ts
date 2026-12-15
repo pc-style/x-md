@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import convertHandler from '../api/convert.js'
 import { convertTweet } from './converter.js'
 import { resolveCaller } from './apiauth.js'
+import * as limits from './ratelimit.js'
 
 vi.mock('@vercel/functions', () => ({ waitUntil: vi.fn() }))
 vi.mock('./converter.js', async importOriginal => ({ ...await importOriginal<any>(), convertTweet: vi.fn() }))
@@ -36,6 +37,19 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
 async function expectNeverAdmitted() {
   for (const [, options] of vi.mocked(convertTweet).mock.calls) expect(await options?.admission).toBe(false)
 }
+
+test.each([['POST', 405], ['GET', 429]] as const)('%s rejected with %i never looks up the key', async (method, status) => {
+  if (status === 429) vi.spyOn(limits, 'rateLimit').mockResolvedValueOnce({
+    allowed: false, limit: 1, remaining: 0, retryAfter: 60, bucket: 1, degraded: false,
+  })
+  vi.mocked(resolveCaller).mockClear()
+  const { req, res } = exchange({ authorization: `Bearer xmd_${'a'.repeat(48)}` })
+  req.method = method
+  await convertHandler(req, res)
+  expect(res.statusCode).toBe(status)
+  expect(resolveCaller).not.toHaveBeenCalled()
+  await expectNeverAdmitted()
+})
 
 test('a presented key that does not verify is refused even in public mode', async () => {
   vi.stubEnv('X_MD_REQUIRE_API_KEY', '')

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { buildCacheKey, getCached, getStale, resetMemoryCache, setCached, withCache } from './cache.js'
 import { createHash } from 'node:crypto'
+import { deflateRawSync } from 'node:zlib'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -21,6 +22,7 @@ function fakeRedis(beforeRequest?: (operation: string) => Promise<void>) {
         return { result: 'OK' }
       }
       if (op === 'GET') return { result: store.get(String(key)) ?? null }
+      if (op === 'MGET') return { result: [key, value].map(k => store.get(String(k)) ?? null) }
       throw new Error(`unexpected command ${op}`)
     })
     return new Response(JSON.stringify(replies), { status: 200 })
@@ -494,6 +496,25 @@ test('defer: a miss is answered once hot memory holds the value, and the durable
   release()
   await deferred[0]
   expect(store.size).toBe(1)
+})
+
+test('a cold narrow read shares a compressed full snapshot without extending its TTL', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.stubEnv('KV_REST_API_URL', 'https://kv.example')
+  vi.stubEnv('KV_REST_API_TOKEN', 'tok')
+  const { fetch, store } = fakeRedis()
+  vi.stubGlobal('fetch', fetch)
+  const text = '🦋'.repeat(1000)
+  await setCached('full', text, 1000)
+  const [[key, raw]] = store
+  expect(JSON.parse(raw).value).toBe(text)
+  store.set(key, `z1:${deflateRawSync(raw).toString('base64')}`)
+  resetMemoryCache()
+  const fallback = { key: 'full', derive: (full: string) => full.slice(0, 2) }
+  expect(await getCached('narrow', fallback)).toEqual({ status: 'hit', value: '🦋' })
+  expect(fetch).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(1000)
+  expect(await getCached('narrow', fallback)).toBeUndefined()
 })
 
 test('a retained page is dated from when its fill began', async () => {

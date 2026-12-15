@@ -37,7 +37,7 @@ withdrawn at any time, and the service may be slowed, restricted, or shut down
 without notice. Rate limits exist to keep scarce upstream capacity available to
 everyone; do not attempt to circumvent them, and do not use the service for bulk
 or firehose collection. If you need guaranteed capacity or stability,
-[run your own deployment](https://mdfromx.com/docs/self-hosting) — that is what
+[run your own deployment](https://github.com/pc-style/x-md#self-host) — that is what
 the licence is for.
 
 ## Your responsibilities

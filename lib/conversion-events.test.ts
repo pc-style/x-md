@@ -43,7 +43,7 @@ async function convert(
   query: Record<string, string>,
   headers: IncomingMessage['headers'] = {},
   method = 'GET',
-  terminal: 'finish' | 'close' = 'finish',
+  terminal: 'finish' | 'close' | 'disconnect' = 'finish',
 ) {
   send.mockClear()
   vi.mocked(waitUntil).mockClear()
@@ -58,6 +58,10 @@ async function convert(
   })
   vi.spyOn(res, 'end').mockImplementation(end)
   function end() {
+    if (terminal === 'disconnect') {
+      res.emit('close')
+      return res
+    }
     res.emit(terminal)
     res.emit(terminal === 'finish' ? 'close' : 'finish')
     return res
@@ -84,6 +88,16 @@ test.each([['fxtwitter', 'full'], ['syndication', 'degraded']] as const)(
   },
 )
 
+test('a verified conversion uses the key pseudonym rather than a public caller ID', async () => {
+  vi.mocked(resolveCaller).mockResolvedValueOnce({ caller: { kind: 'key', id: 'private-key-id', limit: 100 }, status: 'valid', ip: '192.0.2.1' })
+  await convert({ url: postUrl }, { authorization: 'Bearer private-token' })
+  const events = send.mock.calls.flatMap(([, options]) => JSON.parse(options.body).batch)
+  const completed = events.find(event => event.event === 'request_completed')
+  expect(completed.distinct_id).toMatch(/^key:[0-9a-f]{64}$/)
+  expect(completed.properties).toMatchObject({ access: 'key', caller_id: completed.distinct_id })
+  expect(JSON.stringify(events)).not.toMatch(/private-key-id|private-token|192\.0\.2\.1/)
+})
+
 test('reports a bypassed HEAD and a disconnected response without duplicating events', async () => {
   const query = { url: postUrl, nocache: '1' }
   expect(await convert(query, {}, 'HEAD')).toEqual([
@@ -91,6 +105,16 @@ test('reports a bypassed HEAD and a disconnected response without duplicating ev
   ])
   expect(await convert(query, {}, 'GET', 'close')).toEqual([
     expect.objectContaining({ outcome: 'error', stage: 'complete', source: 'fxtwitter', status: null }),
+  ])
+})
+
+test('workerd close before finish counts once, while a disconnect remains an error', async () => {
+  vi.stubEnv('XMD_WORKER', '1')
+  expect(await convert({ url: postUrl }, {}, 'GET', 'close')).toEqual([
+    expect.objectContaining({ outcome: 'full', status: 200, origin_backend: 'cloudflare' }),
+  ])
+  expect(await convert({ url: postUrl }, {}, 'GET', 'disconnect')).toEqual([
+    expect.objectContaining({ outcome: 'error', status: null }),
   ])
 })
 

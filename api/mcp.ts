@@ -12,6 +12,10 @@ import { clientIp, refundRateLimit } from '../lib/ratelimit.js'
 import {
   dispatch,
   serverCard,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+  MCP_TOOLS,
+  JSONRPC_INVALID_PARAMS,
   JSONRPC_INVALID_REQUEST,
   JSONRPC_INTERNAL_ERROR,
   JSONRPC_METHOD_NOT_FOUND,
@@ -272,6 +276,13 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     ? (outcome.result as { structuredContent?: { cache?: unknown; stale_at?: unknown } }).structuredContent
     : undefined
   const hit = content?.cache === 'hit' && content.stale_at === undefined
+  const tool = charged && MCP_TOOLS.find(candidate => candidate.name === toolName)
+  if (tool && outcome) {
+    const error = throttled || (quota && !quota.allowed && !hit) ? 'rate_limited'
+      : 'error' in outcome ? (outcome.error.code === JSONRPC_INVALID_PARAMS ? 'validation' : 'internal')
+      : (outcome.result as { isError?: boolean }).isError ? 'Error' : undefined
+    identity.tool = { name: tool.name, server: MCP_SERVER_NAME, version: MCP_SERVER_VERSION, protocol, error }
+  }
   if (quota && hit && quota.bucket !== undefined) {
     // Nothing below reads the store again, so the refund need not hold the answer.
     waitUntil(refundRateLimit(apiIpKey(resolved.ip), API_IP.windowSec, quota.bucket))

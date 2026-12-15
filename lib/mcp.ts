@@ -131,7 +131,7 @@ export interface McpContext {
   quota?: QuotaCaller
   /** Aborted when the client goes away, so a bulk import stops walking. */
   signal?: AbortSignal
-  /** Told when a bulk-import allowance refuses the call, so the transport can advertise it. */
+  /** Preserve quota refusals when the tool returns a protocol-level success. */
   onThrottle?: (policy: string, retryAfter: number) => void
 }
 
@@ -947,10 +947,7 @@ const TOOL_RUNNERS: Record<string, ToolRunner> = {
     if (!parsed.ok) throw new ConvertError(400, parsed.detail, parsed.code)
     const caller: QuotaCaller = ctx.quota ?? (ctx.caller?.kind === 'key' ? { ip: ctx.ip ?? '', key: { id: ctx.caller.id, limit: ctx.caller.limit } } : { ip: ctx.ip ?? '' })
     const charged = await chargeImport(caller)
-    if ('refused' in charged) {
-      ctx.onThrottle?.(charged.refused.policy ?? '', charged.refused.retryAfter ?? 1)
-      throw charged.refused
-    }
+    if ('refused' in charged) throw charged.refused
     const result = await runImport(parsed.options, caller, charged.charge, { signal: ctx.signal })
     const structured: Record<string, unknown> = { handle: parsed.options.handle, posts: result.posts, meta: result.meta }
     if (result.profile !== undefined) structured.profile = result.profile
@@ -1005,6 +1002,7 @@ async function callTool(params: unknown, ctx: McpContext): Promise<DispatchOutco
     // Upstream failures belong in the result so the model can read and react to
     // them; only protocol mistakes come back as JSON-RPC errors.
     if (error instanceof ConvertError) {
+      if (error.status === 429) ctx.onThrottle?.(error.policy ?? '', error.retryAfter ?? 1)
       const retry = error.retryAfter ? `, retry after ${error.retryAfter}s` : ''
       return {
         result: {

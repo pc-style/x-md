@@ -9,7 +9,7 @@ import { fallbackConversionCdnHeader, fallbackConversionTtlSeconds } from './cac
 import { waitUntil } from '@vercel/functions'
 import { ConvertError } from './errors.js'
 import { acceptedRepresentation } from './http.js'
-import { fetchPosts, type ContextMode, type FetchResult, type FetchSource, type RepliesMode } from './tweet-fetch.js'
+import { fetchPosts, focalAuthorThread, type ContextMode, type FetchResult, type FetchSource, type RepliesMode } from './tweet-fetch.js'
 import { renderThreadMarkdown, type UserinfoLevel } from './markdown.js'
 import { postGaps } from './post-completeness.js'
 
@@ -43,6 +43,7 @@ export interface ConvertSuccess {
   body: string
   warnings: string[]
   degraded?: true
+  repliesUnavailable?: boolean
   canonicalUrl: string
   format: OutputFormat
   postCount: number
@@ -210,6 +211,8 @@ interface PostSnapshot extends FetchResult {
   fetchedAt: string
 }
 
+const renderedCache = new WeakMap<PostSnapshot, Map<string, ConvertPayload>>()
+
 function renderSnapshot(
   snapshot: PostSnapshot,
   format: OutputFormat,
@@ -218,15 +221,28 @@ function renderSnapshot(
   canonicalUrl: string,
   id: string,
   compact: boolean,
+  validateHidden = false,
 ): ConvertPayload {
+  const viewKey = `${format}|${thread.mode}|${thread.limit}|${userinfo}|${canonicalUrl}|${compact ? 1 : 0}`
+  let views = renderedCache.get(snapshot)
+  const memoized = views?.get(viewKey)
+  if (memoized) return memoized
+
   const warnings: string[] = []
   const { tweets, source, fetchedAt } = snapshot
+  if (snapshot.repliesUnavailable) warnings.push('Replies were unavailable. Retry to include them.')
 
   let posts = tweets
   let gaps = snapshot.gaps
   if (thread.mode === 'full' && posts.length > thread.limit) {
     posts = limitPostsByRole(posts, id, thread.limit)
     gaps = [...new Set(posts.flatMap(postGaps))]
+    if (validateHidden) {
+      const visible = new Set(posts)
+      renderThreadMarkdown(tweets.filter(post => !visible.has(post)), {
+        format: 'markdown', userinfo: 'off', canonicalUrl, validateHidden: true,
+      })
+    }
     warnings.push(`Thread truncated to ${thread.limit} posts.`)
   }
   posts = posts.map((post) =>
@@ -241,25 +257,34 @@ function renderSnapshot(
   const incomplete = gaps?.length ? `Incomplete conversion — missing ${gaps.join(', ')}.` : undefined
   if (incomplete) warnings.push(incomplete)
 
+  const effectiveCompact = compact && format !== 'obsidian'
   const body = renderThreadMarkdown(posts, {
     format: format === 'json' ? 'markdown' : format,
     userinfo,
     canonicalUrl,
-    compact: compact && format !== 'obsidian',
+    compact: effectiveCompact,
+    validateHidden,
   })
 
-  return {
+  const payload: ConvertPayload = {
     body: incomplete ? `${body}\n\n> ${incomplete}` : body,
     fetchedAt,
     warnings,
-    degraded: incomplete || source !== 'fxtwitter' ? true : undefined,
+    repliesUnavailable: snapshot.repliesUnavailable,
+    degraded: incomplete || snapshot.repliesUnavailable || source !== 'fxtwitter' ? true : undefined,
     canonicalUrl,
     format,
     postCount: posts.length,
     source,
     posts,
-    compact: compact && format !== 'obsidian',
+    compact: effectiveCompact,
   }
+  if (!views) {
+    views = new Map()
+    renderedCache.set(snapshot, views)
+  }
+  if (views.size < 12) views.set(viewKey, payload)
+  return payload
 }
 
 export async function convertTweet(input: ConvertInput, options: ConvertOptions = {}): Promise<ConvertSuccess> {
@@ -279,39 +304,50 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
   const { canonicalUrl, handle, id } = resolveTarget(input)
   options.onProgress?.({ stage: 'fetch' })
 
-  const cacheKey = buildCacheKey({
+  const identity = {
     v: 8,
     resource: 'post-snapshot',
     id,
     handle: handle.toLowerCase(),
-    thread: thread.mode,
-    context,
-    replies,
-  })
+  }
+  const cacheKey = buildCacheKey({ ...identity, thread: thread.mode, context, replies })
+  const narrow = thread.mode === 'off' || context === 'thread' || replies === 'off'
 
   // Cache retrieval, not presentation: formats and display limits all render
   // the same upstream snapshot without fetching the conversation again. Store
   // its timestamp once so rendering another view cannot refresh its age. The
   // shared write goes to waitUntil, so a miss is answered once hot memory holds it.
-  const { value, status } = await withCache<PostSnapshot>(cacheKey, nocache, async () => {
+  const { value, status: cache } = await withCache<PostSnapshot>(cacheKey, nocache, async () => {
     const snapshot = {
       ...await fetchPosts(handle, id, thread.mode, context, replies),
       fetchedAt: new Date().toISOString(),
     }
-    // A malformed provider payload must remain retryable, including bad fields
-    // hidden by compact/truncated views or duplicate-author suppression. Check
-    // every post's rich author view before sharing any representation.
-    for (const tweet of snapshot.tweets) {
-      renderSnapshot({ ...snapshot, tweets: [tweet] }, 'markdown', { mode: 'off', limit: 1 }, 'author', canonicalUrl, id, false)
-    }
+    // Render before publishing so malformed posts remain retryable. The caller
+    // reuses this view, including when another request joins the same fill.
+    options.onProgress?.({ stage: 'render', source: snapshot.source, cache: nocache ? 'bypass' : 'miss' })
+    renderSnapshot(snapshot, format, thread, userinfo, canonicalUrl, id, compact, true)
     return snapshot
-  }, ({ source }) => {
-    const seconds = fallbackConversionTtlSeconds(source)
+  }, snapshot => {
+    const seconds = fallbackConversionTtlSeconds(snapshot)
     return seconds === undefined ? undefined : seconds * 1000
-  }, undefined, { admission: admitted, defer: waitUntil })
+  }, undefined, {
+    admission: admitted,
+    defer: waitUntil,
+    fallback: narrow ? {
+      key: buildCacheKey({ ...identity, thread: 'full', context: 'full', replies: 'top' }),
+      derive({ repliesUnavailable: _ignored, ...full }) {
+        if (full.source !== 'fxtwitter' || full.gaps?.length) return undefined
+        const focal = full.tweets.find(post => post.id === id && post.context === 'post')
+        if (!focal) return undefined
+        if (thread.mode === 'off') return { ...full, tweets: [focal] }
+        const posts = full.tweets.filter(post => post.context !== 'reply')
+        return { ...full, tweets: context === 'thread' ? focalAuthorThread(posts, id, handle) : posts }
+      },
+    } : undefined,
+  })
 
-  options.onProgress?.({ stage: 'render', source: value.source, cache: status })
-  return { ...renderSnapshot(value, format, thread, userinfo, canonicalUrl, id, compact), cache: status }
+  options.onProgress?.({ stage: 'render', source: value.source, cache })
+  return { ...renderSnapshot(value, format, thread, userinfo, canonicalUrl, id, compact), cache }
 }
 
 /** What a post can be rendered as, in tie-breaking order. */
@@ -354,6 +390,7 @@ export function markdownResponse(result: ConvertSuccess, asJson = false, asHtml 
     Vary: 'Accept',
     'X-Converter': 'x-md',
     'X-Source': result.source,
+    ...(result.degraded && { 'X-Conversion-Degraded': 'true' }),
     'X-Post-Count': String(result.postCount),
     'X-Warnings': String(result.warnings.length),
     'X-Cache': result.cache.toUpperCase(),
@@ -361,7 +398,7 @@ export function markdownResponse(result: ConvertSuccess, asJson = false, asHtml 
 
   if (result.cache !== 'bypass') {
     sharedHeaders['Cache-Control'] = cacheControlHeader()
-    sharedHeaders['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result.source) ?? vercelCacheControlHeader()
+    sharedHeaders['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result) ?? vercelCacheControlHeader()
   } else {
     sharedHeaders['Cache-Control'] = 'no-store'
     sharedHeaders['Vercel-CDN-Cache-Control'] = 'no-store'

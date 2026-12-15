@@ -135,16 +135,22 @@ export function buildArchiveEvents(input: ArchiveInput, options: {
   })
   const chunks: ArchivePayload[] = []
   let current: ArchivePayload = { posts: [], users: [] }
-  const append = (payload: ArchivePayload, record: typeof records[number]): ArchivePayload => record.kind === 'profile'
-    ? { ...payload, profile: record.value as FxAuthor }
-    : { ...payload, [record.kind]: [...payload[record.kind], record.value] }
-  const fits = (payload: ArchivePayload) => Buffer.byteLength(JSON.stringify(event(payload, records.length, records.length)), 'utf8') < maxBytes
-  for (const record of records) {
-    const candidate = append(current, record)
-    if (fits(candidate)) { current = candidate; continue }
-    if (current.posts.length || current.users.length || current.profile) chunks.push(current)
-    current = append({ posts: [], users: [] }, record)
-    if (!fits(current)) throw new Error('archive_record_oversized')
+  // Reserve the widest possible chunk numbers and count each encoded record once.
+  const emptyBytes = Buffer.byteLength(JSON.stringify(event(current, records.length, records.length)))
+  let bytes = emptyBytes
+  for (const { kind, value } of records) {
+    const size = Buffer.byteLength(JSON.stringify(value)) + (kind === 'profile' ? ',"profile":'.length : 0)
+    if (emptyBytes + size >= maxBytes) throw new Error('archive_record_oversized')
+    const comma = kind !== 'profile' && current[kind].length ? 1 : 0
+    if (bytes + comma + size >= maxBytes) {
+      chunks.push(current)
+      current = { posts: [], users: [] }
+      bytes = emptyBytes
+    } else bytes += comma
+    bytes += size
+    if (kind === 'profile') current.profile = value as FxAuthor
+    else if (kind === 'posts') current.posts.push(value as FxTweet)
+    else current.users.push(value as FxAuthor)
   }
   chunks.push(current)
   return chunks.map((payload, index) => event(payload, index, chunks.length))

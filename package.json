@@ -28,8 +28,10 @@
     "open-source"
   ],
   "scripts": {
+    "build:worker:production": "VERCEL_ENV=production VITE_POSTHOG_KEY=${VITE_POSTHOG_KEY:?Missing public PostHog project token} VITE_POSTHOG_HOST=https://eu.i.posthog.com bun run build",
+    "deploy:worker:production": "bun run build:worker:production && bunx wrangler@4.173.1 deploy -c workers/mirror/wrangler.toml --env production --keep-vars",
     "dev": "bun --bun vite",
-    "build": "bun scripts/build-og-renderer.mjs && bun --bun tsc && bun run docs:build && bun run openapi:build && bun run sdk:build && bun --bun vite build && bun --bun vite build --config vite.docs-analytics.config.ts && bun run skills:publish && bun run docs:theme",
+    "build": "bun scripts/build-og-renderer.mjs && bun --bun tsc && bun --bun tsc -p workers/mirror && bun run docs:build && bun run openapi:build && bun run sdk:build && bun --bun vite build && bun --bun vite build --config vite.docs-analytics.config.ts && bun run skills:publish && bun run docs:theme",
     "preview": "vite preview",
     "browse-x": "bun skills/browse-x/scripts/browse-x.ts",
     "test": "vitest --run",
@@ -46,6 +48,7 @@
   },
   "devDependencies": {
     "@changesets/cli": "^3.1.0",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@posthog/rollup-plugin": "^1.8.1",
     "@types/node": "^26.6.12",
     "@vercel/build-utils": "15.12.1",

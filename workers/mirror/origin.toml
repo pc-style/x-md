@@ -1,0 +1,9 @@
+# Build-only module for the same Worker. Never deploy this entry point directly.
+main = "origin.ts"
+compatibility_date = "2026-12-15"
+compatibility_flags = ["nodejs_compat", "enable_nodejs_http_server_modules"]
+minify = true
+send_metrics = false
+
+[alias]
+"@vercel/functions" = "./functions.ts"

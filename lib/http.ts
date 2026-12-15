@@ -1,5 +1,10 @@
 import { MEDIA, mediaQuality, selectRepresentation, type Repr } from './negotiate.js'
 
+/** Private mode applies to API responses, including shared cache hits, but not discovery pages. */
+export function apiKeyRequired(): boolean {
+  return ['1', 'true'].includes(process.env.X_MD_REQUIRE_API_KEY ?? '')
+}
+
 /** Minimal shape shared by Vercel's response object and Node's ServerResponse. */
 export interface HeaderWriter {
   setHeader(name: string, value: string): void

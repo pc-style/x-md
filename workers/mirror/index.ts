@@ -1,17 +1,13 @@
-import { match } from 'path-to-regexp'
 import { domainFile, domainText, PARALLEL_HOSTS } from '../../lib/domain-pages.js'
-import { embedFlavor, EMBED_PARAM } from '../../lib/embed.js'
-import type { FetchSource } from '../../lib/tweet-fetch.js'
+import { markdownConversionEvent, sendServerEvents } from '../../lib/server-events.js'
+import { apiRoute } from './routes.js'
+import { cacheCopy, edgeKey } from './edge-cache.js'
 import middleware from '../../middleware.js'
 import vercel from '../../vercel.json'
 
 interface Bindings {
   ASSETS: { fetch(input: Request | string): Promise<Response> }
   VERCEL_ENV?: string
-  POSTHOG_HOST?: string
-  POSTHOG_PROJECT_TOKEN?: string
-  NEXT_PUBLIC_POSTHOG_HOST?: string
-  NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN?: string
 }
 
 interface Context {
@@ -24,105 +20,7 @@ interface Origin {
 }
 
 const originPath = './dist/origin.js'
-const rewrites = vercel.rewrites.map(({ source, destination }) => ({
-  matches: match<Record<string, string | string[]>>(source, { strict: true, sensitive: true }),
-  destination,
-}))
 const headerRules = vercel.headers.map(rule => ({ ...rule, pattern: new RegExp(`^${rule.source}$`) }))
-const directRoutes = new Set(['/api/convert', '/api/browse', '/api/index', '/api/oembed', '/api/import', '/api/mcp'])
-const cachedRoutes = new Set(['/api/convert', '/api/browse', '/api/index'])
-const sources = new Set<string>(['fxtwitter', 'syndication', 'contextdev', 'firecrawl'] satisfies FetchSource[])
-
-function apiRoute(url: URL): URL {
-  const routed = new URL(url)
-  routed.searchParams.delete('via')
-  if (directRoutes.has(url.pathname)) return routed
-  for (const { matches, destination } of rewrites) {
-    const matched = matches(url.pathname)
-    if (!matched || !destination.startsWith('/api/')) continue
-    const target = new URL(destination, url.origin)
-    routed.pathname = target.pathname
-    for (const [key, value] of target.searchParams) {
-      const param = matched.params[value.slice(1)]
-      routed.searchParams.set(key, key === 'path' ? url.pathname : typeof param === 'string' ? param : value)
-    }
-    return routed
-  }
-  throw new Error('Missing catch-all rewrite')
-}
-
-function edgeKey(request: Request, routed: URL): string | undefined {
-  if (request.method !== 'GET' || !cachedRoutes.has(routed.pathname)
-    || ['1', 'true'].includes(process.env.X_MD_REQUIRE_API_KEY ?? '')) return
-  const { headers } = request
-  if (['authorization', 'cookie', 'range', 'if-none-match', 'if-modified-since'].some(name => headers.has(name))
-    || /no-cache|no-store|max-age=0/i.test(headers.get('cache-control') ?? '')
-    || routed.searchParams.has('nocache')
-    || routed.searchParams.has('require_live')
-    || routed.searchParams.has(EMBED_PARAM)
-    || embedFlavor(headers.get('user-agent') ?? '')) return
-  const url = new URL(request.url)
-  return `${url.href}${url.search ? '&' : '?'}__xmd_accept=${encodeURIComponent(headers.get('accept') ?? '')}`
-}
-
-function cacheCopy(response: Response): Response | undefined {
-  const { headers } = response
-  if (response.status !== 200 || headers.has('set-cookie') || headers.get('vary')?.toLowerCase() !== 'accept'
-    || (headers.has('x-api-key-status') && headers.get('x-api-key-status') !== 'anonymous')) return
-  const browserCache = headers.get('cache-control') ?? ''
-  if (!browserCache.startsWith('public,') || /private|no-store/i.test(browserCache)) return
-  const cdnCache = headers.get('vercel-cdn-cache-control') ?? browserCache
-  const ttl = cdnCache.match(/\bs-maxage=(\d+)/)?.[1] ?? cdnCache.match(/\bmax-age=(\d+)/)?.[1]
-  if (!ttl || Number(ttl) <= 0 || /no-store|private/i.test(cdnCache)) return
-  const copyHeaders = new Headers(headers)
-  for (const name of ['ratelimit', 'ratelimit-remaining', 'ratelimit-reset', 'ratelimit-limit', 'vercel-cdn-cache-control']) {
-    copyHeaders.delete(name)
-  }
-  copyHeaders.set('X-Xmd-Browser-Cache', browserCache)
-  copyHeaders.set('Cache-Control', `public, max-age=${ttl}`)
-  return new Response(response.clone().body, { headers: copyHeaders })
-}
-
-async function sendConversionHit(env: Bindings, request: Request, cached: Response): Promise<void> {
-  const token = env.POSTHOG_PROJECT_TOKEN || env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
-  const host = env.POSTHOG_HOST || env.NEXT_PUBLIC_POSTHOG_HOST
-  if (!token || !host?.startsWith('https://')) return
-  try {
-    const value = cached.headers.get('X-Source')
-    const source = value && sources.has(value) ? value : null
-    const response = await fetch(`${host.replace(/\/$/, '')}/batch/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(3000),
-      body: JSON.stringify({
-        api_key: token,
-        batch: [{
-          event: 'markdown_conversion_completed',
-          uuid: crypto.randomUUID(),
-          distinct_id: 'server',
-          timestamp: new Date().toISOString(),
-          properties: {
-            route: 'convert',
-            outcome: cached.status !== 200 ? 'error' : source === 'fxtwitter' ? 'full' : 'degraded',
-            stage: 'complete',
-            source,
-            cache: 'hit',
-            status: cached.status,
-            origin_backend: 'vercel',
-            edge_hint: request.headers.get('CF-Ray') ? 'cloudflare' : null,
-            environment: 'production',
-            $process_person_profile: false,
-            $geoip_disable: true,
-            $ip: null,
-          },
-        }],
-      }),
-    })
-    if (!response.ok) console.warn('[analytics] PostHog rejected an event')
-  } catch {
-    console.warn('[analytics] PostHog event delivery failed')
-  }
-}
 
 export function createWorker(loadOrigin: () => Promise<Origin> = () => import(originPath)) {
   async function api(request: Request): Promise<Response> {
@@ -184,6 +82,7 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
         const headers = new Headers(response.headers)
         const link = routing.headers.get('link')
         if (link) headers.set('Link', link)
+        if (routing.headers.has('vary')) headers.set('Vary', 'Accept')
         return new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers })
       }
     }
@@ -201,9 +100,12 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
         headers.set('X-Xmd-Edge', 'HIT')
         if (production && routed.pathname === '/api/convert'
           && cached.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() === 'text/markdown') {
-          ctx.waitUntil(sendConversionHit(env, request, cached))
+          const value = headers.get('X-Source')
+          const source = value === 'fxtwitter' || value === 'syndication' || value === 'contextdev' || value === 'firecrawl' ? value : undefined
+          const degraded = source !== 'fxtwitter' || headers.get('X-Conversion-Degraded') === 'true' ? true : undefined
+          ctx.waitUntil(sendServerEvents([markdownConversionEvent({ stage: 'complete', source, cache: 'hit', degraded }, cached.status, true, true)]))
         }
-        return new Response(cached.body, { headers })
+        return new Response(cached.body, { status: cached.status, headers })
       }
     }
     const response = await api(new Request(routed, request))

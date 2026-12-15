@@ -67,7 +67,6 @@ x.md only reads public content and does not post, follow, or like on your behalf
 - [Response formats](https://mdfromx.com/docs/responses)
 - [Search X](https://mdfromx.com/docs/search)
 - [Versioning and deprecation](https://mdfromx.com/docs/versioning)
-- [Self-hosting](https://mdfromx.com/docs/self-hosting)
 
 Full documentation: https://mdfromx.com/llms-full.txt
 Docs-only index: https://mdfromx.com/docs/llms.txt

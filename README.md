@@ -199,6 +199,8 @@ x.md is read-only and does not accept X credentials, post content, or account mu
 
 ## Self-host
 
+See the [self-hosting guide](internal/self-hosting.md) for deployment, storage, provider configuration, and analytics.
+
 ```bash
 git clone --depth 1 https://github.com/pc-style/x-md.git
 cd x-md

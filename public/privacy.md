@@ -105,7 +105,7 @@ protected authors are excluded entirely.
   the homepage and docs analytics do not initialise.
 - Use `?nocache=true` to bypass the application cache for a request.
 - Block the third-party requests listed below, or run the service yourself — a
-  [self-hosted deployment](https://mdfromx.com/docs/self-hosting) with no
+  [self-hosted deployment](https://github.com/pc-style/x-md#self-host) with no
   analytics variables configured sends nothing anywhere unless an agent calls
   the MCP `submit_feedback` tool.
 

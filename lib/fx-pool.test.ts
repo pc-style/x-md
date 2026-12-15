@@ -21,6 +21,22 @@ function slowResponse(body: unknown, delayMs: number): Promise<Response> {
   })
 }
 
+test('optional replies skip both reply-only and shared cooldowns in one rotation', async () => {
+  const { fetchFxConversationReplies } = await import('./fxtwitter.js')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ code: 200, replies: [] }))
+  vi.stubGlobal('fetch', fetch)
+  const optional = () => fetchFxConversationReplies('20', 'likes', 10, undefined, false, true)
+  await expect(optional()).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+  await expect(fetchFxConversationReplies('21')).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+  expect(pickFxBase()).toBe(FX_BASES[2])
+  await expect(optional()).resolves.toEqual([])
+  expect(fetch.mock.calls.map(([url]) => new URL(url).origin)).toEqual(FX_BASES)
+  expect(pickFxBase()).toBe(FX_BASES[0])
+})
+
 describe('hedged connections pages', () => {
   test('a slow base is hedged on the next one after the delay, and the first good answer wins', async () => {
     vi.useFakeTimers()

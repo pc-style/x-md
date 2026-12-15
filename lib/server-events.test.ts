@@ -151,16 +151,17 @@ test.each([
 test('a request sends its events in one batch, and sampled events carry their rate', async () => {
   const { req, res } = exchange({ resource: 'profile', via: 'route' })
   await withServerEvents('browse', async () => {
+    trackRequest(req, res, 'browse', 'profile')
     trackRateLimit('ip', 'browse-ip')
     await withCache(crypto.randomUUID(), false, async () => 1)
     res.emit('finish')
   })(req, res)
   await flush()
   const calls = vi.mocked(fetch).mock.calls.map(call => JSON.parse(String(call[1]!.body)).batch.map((event: { event: string }) => event.event))
-  expect(calls).toEqual([['endpoint_called'], ['rate_limit_applied', 'cache_miss']])
+  expect(calls).toEqual([['endpoint_called'], ['cache_miss', 'request_completed']])
   expect(events('endpoint_called')[0].sample_rate).toBe(0.1)
   expect(events('cache_miss')[0].sample_rate).toBe(0.1)
-  expect(events('rate_limit_applied')[0]).not.toHaveProperty('sample_rate')
+  expect(events('request_completed')[0]).not.toHaveProperty('sample_rate')
 })
 
 test('a wrapped request sends its completion events in the same batch as the rest', async () => {
@@ -173,19 +174,22 @@ test('a wrapped request sends its completion events in the same batch as the res
   })(req, res)
   await flush()
   const calls = vi.mocked(fetch).mock.calls.map(call => JSON.parse(String(call[1]!.body)).batch.map((event: { event: string }) => event.event))
-  expect(calls).toEqual([['endpoint_called'], ['rate_limit_applied', 'search_executed', 'request_completed', 'request_failed']])
+  expect(calls).toEqual([['endpoint_called'], ['request_completed', 'request_failed']])
+  expect(events('request_completed')[0]).toMatchObject({ limit_type: 'ip', policy: 'search-ip', feed_type: 'latest', has_query: false })
 })
 
 test('unsampled requests skip endpoint_called and cache events but keep the rest', async () => {
   vi.mocked(Math.random).mockReturnValue(0.1)
   const { req, res } = exchange({ resource: 'profile', via: 'route' })
   await withServerEvents('browse', async () => {
+    trackRequest(req, res, 'browse', 'profile')
     trackRateLimit('ip', 'browse-ip')
     await withCache(crypto.randomUUID(), false, async () => 1)
     res.emit('finish')
   })(req, res)
   await flush()
-  expect(sent.map(e => e.event)).toEqual(['rate_limit_applied'])
+  expect(sent.map(e => e.event)).toEqual(['request_completed'])
+  expect(events('request_completed')[0].policy).toBe('browse-ip')
 })
 
 test('request_failed names the raised error code, never free text', async () => {
@@ -217,14 +221,17 @@ test('records semantic emptiness once with the real HTTP status', async () => {
 test('aggregate search includes result and cursor metadata; media deduplicates all and variants', async () => {
   const { req, res } = exchange({ resource: 'search', feed: 'media', q: 'private-query', cursor: 'private-cursor' })
   await withServerEvents('browse', () => {
+    trackRequest(req, res, 'browse', 'search')
+    res.setHeader('X-Source', 'xsearch')
     const video = { type: 'video', url: 'https://video.twimg.com/private.mp4', variants: [{ url: 'https://video.twimg.com/private.mp4' }], formats: [{ url: 'https://video.twimg.com/private.mp4' }] }
     trackResult({ posts: [{ media: { videos: [video], all: [video] }, quote: { media: { photos: [{ url: 'https://pbs.twimg.com/private.jpg' }] } } }] })
     res.emit('finish')
   })(req, res)
   await flush()
   expect(events('batch_browse_called')[0]).toMatchObject({ resource: 'search', format: 'json', result_count: 1, has_cursor: true })
-  expect(events('search_executed')[0]).toMatchObject({ feed_type: 'photos', has_query: true, result_count: 1 })
-  expect(events('media_resolved')[0]).toMatchObject({ media_type: 'mixed', variant_count: 1, has_direct_url: true })
+  expect(events('request_completed')[0]).toMatchObject({ source: 'xsearch', feed_type: 'photos', has_query: true, result_count: 1, media_type: 'mixed', variant_count: 1, has_direct_url: true })
+  expect(events('media_resolved')).toHaveLength(0)
+  expect(events('search_executed')).toHaveLength(0)
   expect(JSON.stringify(sent)).not.toContain('private')
 })
 
@@ -241,10 +248,16 @@ test('concurrent request contexts stay isolated and rate-limit types are structu
   const b = exchange({ resource: 'followers', via: 'route' })
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
-  const first = withServerEvents('browse', async () => { await gate; trackRateLimit('key', 'account-key'); a.res.emit('finish') })(a.req, a.res)
-  await withServerEvents('browse', () => { trackRateLimit('global', 'account-ip'); b.res.emit('finish'); release() })(b.req, b.res)
+  const first = withServerEvents('browse', async () => {
+    trackRequest(a.req, a.res, 'browse', 'search')
+    await gate; trackRateLimit('key', 'account-key'); a.res.emit('finish')
+  })(a.req, a.res)
+  await withServerEvents('browse', () => {
+    trackRequest(b.req, b.res, 'browse', 'followers')
+    trackRateLimit('global', 'account-ip'); b.res.emit('finish'); release()
+  })(b.req, b.res)
   await first; trackRateLimit('ip', 'search-ip'); await flush()
-  expect(events('rate_limit_applied').map(p => [p.route, p.limit_type, p.policy])).toEqual([['followers', 'global', 'account-ip'], ['search', 'key', 'account-key']])
+  expect(events('request_completed').map(p => [p.route, p.limit_type, p.policy])).toEqual([['followers', 'global', 'account-ip'], ['search', 'key', 'account-key']])
 })
 
 test.each(['preview', 'development'])('does not send new events in %s', async environment => {
@@ -261,6 +274,20 @@ test('disconnects keep arrival events but do not report results or failures', as
   expect(sent.map(e => e.event)).toEqual(['endpoint_called'])
 })
 
+test('a Worker preview that closes before finish reports one HTML completion without raw headers', async () => {
+  vi.stubEnv('XMD_WORKER', '1')
+  const { req, res } = exchange()
+  req.headers.accept = '*/*'
+  await withServerEvents('convert', () => {
+    trackRequest(req, res, 'convert')
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    res.setHeader('X-Source', 'private-source')
+    res.emit('close'); res.emit('finish')
+  })(req, res)
+  await flush()
+  expect(events('request_completed')).toEqual([expect.objectContaining({ runtime: 'worker', format: 'html' })])
+  expect(JSON.stringify(sent)).not.toContain('private-source')
+})
 
 test('real provider fallback reports the failed primary and preserves the successful result', async () => {
   let calls = 0
@@ -296,12 +323,13 @@ test('a valid empty provider list is not an upstream error; a missing list is', 
 test.each(['GET', 'HEAD'])('image-only %s results never claim video variants', async method => {
   const { req, res } = exchange({}, method)
   await withServerEvents('convert', () => {
+    trackRequest(req, res, 'convert')
     trackResult({ posts: [{ media: { photos: [{ url: 'https://pbs.twimg.com/image.jpg' }] } }] })
     res.emit('finish')
   })(req, res)
   await flush()
-  if (method === 'HEAD') expect(events('media_resolved')).toHaveLength(0)
-  else expect(events('media_resolved')[0]).toMatchObject({ media_type: 'image', variant_count: 0, has_direct_url: false })
+  if (method === 'HEAD') expect(events('request_completed')[0]).not.toHaveProperty('media_type')
+  else expect(events('request_completed')[0]).toMatchObject({ media_type: 'image', variant_count: 0, has_direct_url: false })
 })
 
 test('PostHog delivery failures do not fail the handler or expose error text', async () => {

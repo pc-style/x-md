@@ -5,7 +5,7 @@ import type { FxTweet } from './fxtwitter.js'
 import { extractStatusTextFromMarkdown } from './scrape-text.js'
 import { statusId } from './post-completeness.js'
 
-const FIRECRAWL_API = 'https://api.firecrawl.dev/v1/scrape'
+const FIRECRAWL_API = 'https://api.firecrawl.dev/v2/scrape'
 const FIRECRAWL_SEARCH_API = 'https://api.firecrawl.dev/v2/search'
 const UA = 'x-md/1.0'
 
@@ -193,6 +193,7 @@ export async function fetchFirecrawlStatus(handle: string, id: string): Promise<
       body: JSON.stringify({
         url: canonicalUrl,
         formats: ['markdown'],
+        maxAge: 0,
         onlyMainContent: true,
         waitFor: 2000,
       }),

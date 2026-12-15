@@ -52,7 +52,7 @@ describe('fetchPosts provider fallbacks', () => {
     vi.useRealTimers()
   })
 
-  test('finishes mandatory thread retrieval before ranked replies', async () => {
+  test('runs thread retrieval and optional ranked replies in parallel with isolated cooldown', async () => {
     vi.useFakeTimers()
     vi.mocked(fetchFxFullThread).mockImplementation(async () => {
       await new Promise((resolve) => setTimeout(resolve, 1000))
@@ -71,26 +71,29 @@ describe('fetchPosts provider fallbacks', () => {
       { id: '1', context: 'parent' }, { id: '2', context: 'post' },
       { id: '3', context: 'thread' }, { id: '4', context: 'reply' },
     ])
-    expect(Date.now() - started).toBe(2000)
+    expect(Date.now() - started).toBe(1000)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), false, true)
   })
 
-  test('a private thread never starts optional replies or fallbacks', async () => {
+  test('a private thread aborts optional replies and never starts fallbacks', async () => {
     vi.mocked(fetchFxFullThread).mockRejectedValue(new ConvertError(404, 'Post is private.', 'private_tweet'))
 
     await expect(fetchPosts('alice', '2', 'full')).rejects.toMatchObject({ status: 404, code: 'private_tweet' })
 
-    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+    const replySignal = vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]
+    expect(replySignal?.aborted).toBe(true)
     expect(fetchFxStatus).not.toHaveBeenCalled()
     expect(fetchSyndicationStatus).not.toHaveBeenCalled()
   })
 
-  test('a thread outage skips replies and preserves the status fallback', async () => {
+  test('a thread outage aborts optional replies and preserves the status fallback', async () => {
     vi.mocked(fetchFxFullThread).mockRejectedValue(new ConvertError(502, 'Thread unavailable.', 'fxtwitter_error'))
     vi.mocked(fetchFxStatus).mockResolvedValue({ id: '2', text: 'focal post' })
 
     const result = await fetchPosts('alice', '2', 'full')
 
-    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+    const replySignal = vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]
+    expect(replySignal?.aborted).toBe(true)
     expect(result).toEqual({ tweets: [{ id: '2', text: 'focal post', context: 'post' }], source: 'fxtwitter' })
   })
 
@@ -225,7 +228,7 @@ describe('fetchPosts provider fallbacks', () => {
     expect(result).toEqual({ source: 'syndication', tweets: [{ id: '2', text: 'fallback post', context: 'post' }] })
     expect(fetchFxStatus).toHaveBeenCalledWith('2')
     expect(fetchSyndicationStatus).toHaveBeenCalledWith('alice', '2', expect.any(AbortSignal))
-    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+    expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
   })
 
   test('thread=full still starts with FxTwitter full thread before fallback chain', async () => {
@@ -246,7 +249,7 @@ describe('fetchPosts provider fallbacks', () => {
     vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', text: 'requested post' })
     const result = await fetchPosts('alice', '123', 'full')
     expect(result).toEqual({ tweets: [{ id: '123', text: 'requested post', context: 'post' }], source: 'syndication' })
-    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+    expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
   })
 
   test('fails when neither provider proves the requested identity', async () => {
@@ -354,14 +357,14 @@ describe('fetchPosts provider fallbacks', () => {
 
     const result = await fetchPosts('alice', '2', 'full')
 
-    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), false, true)
     expect(result.tweets.map(({ id, context }) => ({ id, context }))).toEqual([
       { id: '1', context: 'parent' }, { id: '2', context: 'post' },
       { id: '3', context: 'thread' }, { id: '4', context: 'reply' },
     ])
   })
 
-  test('starts optional replies only after the parent chain finishes', async () => {
+  test('starts optional replies immediately alongside the thread fetch', async () => {
     let finishThread!: (tweets: Array<{ id: string; text: string }>) => void
     vi.mocked(fetchFxFullThread).mockReturnValueOnce(new Promise(resolve => { finishThread = resolve }))
     vi.mocked(fetchFxConversationReplies).mockResolvedValue([{ id: '3', text: 'reply' }])
@@ -371,15 +374,16 @@ describe('fetchPosts provider fallbacks', () => {
     finishThread([{ id: '2', text: 'post' }])
     const result = await pending
 
-    expect(repliesStarted).toBe(0)
+    expect(repliesStarted).toBe(1)
     expect(result.tweets.map(post => post.id)).toEqual(['2', '3'])
   })
 
-  test('private thread errors prevent reply retrieval', async () => {
+  test('private thread errors abort reply retrieval and skip fallbacks', async () => {
     vi.mocked(fetchFxFullThread).mockRejectedValueOnce(new ConvertError(404, 'private', 'private_tweet'))
     vi.mocked(fetchFxConversationReplies).mockResolvedValue([{ id: '3', text: 'reply' }])
 
     await expect(fetchPosts('alice', '2', 'full')).rejects.toMatchObject({ code: 'private_tweet' })
+    expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
     expect(fetchFxStatus).not.toHaveBeenCalled()
     expect(fetchSyndicationStatus).not.toHaveBeenCalled()
   })
@@ -388,7 +392,8 @@ describe('fetchPosts provider fallbacks', () => {
     vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: '2', text: 'post' }])
     vi.mocked(fetchFxConversationReplies).mockRejectedValue(new Error('conversation unavailable'))
     const result = await fetchPosts('alice', '2', 'full', 'full', 'recent')
-    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'recency', 10)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'recency', 10, expect.any(AbortSignal), false, true)
+    expect(result.repliesUnavailable).toBe(true)
     expect(result.tweets).toEqual([{ id: '2', text: 'post', context: 'post' }])
   })
 
@@ -420,5 +425,25 @@ describe('fetchPosts provider fallbacks', () => {
 
     const result = await fetchPosts('alice', '2', 'full', 'thread', 'top')
     expect(result.tweets.map((tweet) => tweet.id)).toEqual(['2', '3'])
+  })
+
+  test('preserves ranked replies even if the focal post arrives much earlier', async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetchFxFullThread).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450))
+      return [{ id: '1', text: 'parent' }, { id: '2', text: 'post' }]
+    })
+    vi.mocked(fetchFxConversationReplies).mockImplementation(async (_id, _ranking, _limit, signal) => {
+      return await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve([{ id: '3', text: 'late reply' }]), 2500)
+        signal?.addEventListener('abort', () => { clearTimeout(timer); resolve([]) }, { once: true })
+      })
+    })
+
+    const pending = fetchPosts('alice', '2', 'full')
+    await vi.runAllTimersAsync()
+    const result = await pending
+
+    expect(result.tweets.map((tweet) => tweet.id)).toEqual(['1', '2', '3'])
   })
 })
