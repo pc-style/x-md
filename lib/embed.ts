@@ -360,13 +360,14 @@ export function embedResponse(
     'X-Converter': 'x-md',
     'X-Embed': '1',
     'X-Source': result.source,
+    ...(result.degraded && { 'X-Conversion-Degraded': 'true' }),
     'X-Post-Count': String(result.postCount),
     'X-Warnings': String(result.warnings.length),
     'X-Cache': result.cache.toUpperCase(),
   }
   if (result.cache !== 'bypass') {
     headers['Cache-Control'] = 'public, max-age=0, must-revalidate'
-    headers['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result.source)
+    headers['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result)
       ?? `public, s-maxage=${defaultCacheTtlSeconds()}, stale-while-revalidate=86400`
   } else {
     headers['Cache-Control'] = 'no-store'

@@ -43,7 +43,7 @@ test('fetchFirecrawlStatus uses the supported v2 scrape endpoint', async () => {
   vi.stubGlobal('fetch', fetchMock)
   await expect(fetchFirecrawlStatus('alice', '123')).resolves.toMatchObject({ id: '123', text: 'Post body' })
   expect(fetchMock.mock.calls[0][0]).toBe('https://api.firecrawl.dev/v2/scrape')
-  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ url: 'https://x.com/alice/status/123', formats: ['markdown'] })
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ url: 'https://x.com/alice/status/123', formats: ['markdown'], maxAge: 0 })
 })
 
 describe('searchFirecrawlStatuses', () => {

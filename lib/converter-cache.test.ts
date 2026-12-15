@@ -3,6 +3,7 @@ import { resetMemoryCache } from './cache.js'
 import { convertTweet, markdownResponse, type ConvertInput } from './converter.js'
 import { embedResponse } from './embed.js'
 import { fetchPosts } from './tweet-fetch.js'
+import { cacheCopy } from '../workers/mirror/edge-cache.js'
 
 vi.mock('./tweet-fetch.js', async importOriginal => ({ ...await importOriginal<typeof import('./tweet-fetch.js')>(), fetchPosts: vi.fn() }))
 
@@ -39,16 +40,44 @@ async function read(input: ConvertInput = {}) {
   return pending
 }
 
-test('failed reply retrieval warns and leaves the next request free to recover', async () => {
+test.each([[60, 30], [7, 7]])('failed replies with a %is TTL reuse mandatory reads for %is', async (configured, ttl) => {
+  vi.stubEnv('CACHE_TTL_SECONDS', String(configured))
   vi.mocked(fetchPosts).mockResolvedValueOnce({ tweets, source: 'fxtwitter', repliesUnavailable: true })
   const partial = await read()
-  expect(partial.cache).toBe('bypass')
-  expect(partial.degraded).toBe(true)
-  expect(partial.warnings).toContain('Replies were unavailable. Retry to include them.')
+  expect(partial.cache).toBe('miss')
+  vi.advanceTimersByTime(ttl * 1000 - 1)
+  const cached = await read({ format: 'json' })
+  expect(cached.cache).toBe('hit')
+  expect(fetchPosts).toHaveBeenCalledTimes(1)
+  for (const result of [partial, cached]) {
+    expect(result.degraded).toBe(true)
+    expect(result.warnings).toContain('Replies were unavailable. Retry to include them.')
+    const { headers } = markdownResponse(result)
+    expect(headers['Vercel-CDN-Cache-Control']).toBe(`public, s-maxage=${ttl}`)
+    expect(cacheCopy(new Response(null, { headers }))?.headers.get('cache-control')).toBe(`public, max-age=${ttl}`)
+    expect(embedResponse(result, { origin: 'https://x.com' }).headers['Vercel-CDN-Cache-Control']).toBe(`public, s-maxage=${ttl}`)
+  }
+  vi.advanceTimersByTime(1)
   const recovered = await read()
   expect(recovered.cache).toBe('miss')
   expect(recovered.degraded).toBeUndefined()
   expect((await read()).cache).toBe('hit')
+})
+
+test('narrow views omit reply failures without changing the full snapshot or blocking bypass', async () => {
+  vi.mocked(fetchPosts).mockResolvedValue({ tweets, source: 'fxtwitter', repliesUnavailable: true })
+  await read()
+  for (const input of [{ thread: 'off' }, { context: 'thread' }, { replies: 'off' }]) {
+    const view = await read(input)
+    expect(view).toMatchObject({ cache: 'hit', warnings: [] })
+    expect(view.degraded).toBeUndefined()
+  }
+  expect(fetchPosts).toHaveBeenCalledTimes(1)
+  const bypass = await read({ nocache: true })
+  expect(bypass).toMatchObject({ cache: 'bypass', degraded: true })
+  expect(markdownResponse(bypass).headers['Vercel-CDN-Cache-Control']).toBe('no-store')
+  expect(await read({ full: true })).toMatchObject({ cache: 'hit', degraded: true })
+  expect(fetchPosts).toHaveBeenCalledTimes(2)
 })
 
 test.each(['miss', 'hit', 'nocache'] as const)('admission gates a %s before returning content or fetching', async mode => {

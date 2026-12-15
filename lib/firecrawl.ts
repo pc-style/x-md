@@ -193,6 +193,7 @@ export async function fetchFirecrawlStatus(handle: string, id: string): Promise<
       body: JSON.stringify({
         url: canonicalUrl,
         formats: ['markdown'],
+        maxAge: 0,
         onlyMainContent: true,
         waitFor: 2000,
       }),

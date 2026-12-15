@@ -73,11 +73,6 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     : undefined
   pending?.catch(() => undefined)
 
-  // Start API key resolution in parallel with the front-door quota charge and
-  // cache lookup — they touch independent keys and save a full Redis hop on keyed calls.
-  const resolvedPromise = resolveCaller(req.headers)
-  resolvedPromise.catch(() => undefined)
-
   try {
     // Charged before anything can return, so every response — success, error and
     // 405 alike — tells the caller how much room is left.
@@ -115,7 +110,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     // for JSON or Markdown is data access and is gated like any other caller.
     // Unfurlers never send credentials, so a request presenting any Authorization
     // header that is not a valid key is an API caller and gets no exemption.
-    const resolved = await resolvedPromise
+    const resolved = await resolveCaller(req.headers)
     for (const [key, value] of Object.entries(callerHeaders(resolved))) res.setHeader(key, value)
     // A presented key that does not verify is refused, as on every other read
     // route, rather than silently served as anonymous.

@@ -43,6 +43,7 @@ export interface ConvertSuccess {
   body: string
   warnings: string[]
   degraded?: true
+  repliesUnavailable?: boolean
   canonicalUrl: string
   format: OutputFormat
   postCount: number
@@ -269,6 +270,7 @@ function renderSnapshot(
     body: incomplete ? `${body}\n\n> ${incomplete}` : body,
     fetchedAt,
     warnings,
+    repliesUnavailable: snapshot.repliesUnavailable,
     degraded: incomplete || snapshot.repliesUnavailable || source !== 'fxtwitter' ? true : undefined,
     canonicalUrl,
     format,
@@ -315,26 +317,25 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
   // the same upstream snapshot without fetching the conversation again. Store
   // its timestamp once so rendering another view cannot refresh its age. The
   // shared write goes to waitUntil, so a miss is answered once hot memory holds it.
-  const { value, status } = await withCache<PostSnapshot>(cacheKey, nocache, async () => {
+  const { value, status: cache } = await withCache<PostSnapshot>(cacheKey, nocache, async () => {
     const snapshot = {
       ...await fetchPosts(handle, id, thread.mode, context, replies),
       fetchedAt: new Date().toISOString(),
     }
     // Render before publishing so malformed posts remain retryable. The caller
     // reuses this view, including when another request joins the same fill.
-    options.onProgress?.({ stage: 'render', source: snapshot.source, cache: snapshot.repliesUnavailable || nocache ? 'bypass' : 'miss' })
+    options.onProgress?.({ stage: 'render', source: snapshot.source, cache: nocache ? 'bypass' : 'miss' })
     renderSnapshot(snapshot, format, thread, userinfo, canonicalUrl, id, compact, true)
     return snapshot
-  }, ({ source, repliesUnavailable }) => {
-    if (repliesUnavailable) return 0
-    const seconds = fallbackConversionTtlSeconds(source)
+  }, snapshot => {
+    const seconds = fallbackConversionTtlSeconds(snapshot)
     return seconds === undefined ? undefined : seconds * 1000
   }, undefined, {
     admission: admitted,
     defer: waitUntil,
     fallback: narrow ? {
       key: buildCacheKey({ ...identity, thread: 'full', context: 'full', replies: 'top' }),
-      derive(full) {
+      derive({ repliesUnavailable: _ignored, ...full }) {
         if (full.source !== 'fxtwitter' || full.gaps?.length) return undefined
         const focal = full.tweets.find(post => post.id === id && post.context === 'post')
         if (!focal) return undefined
@@ -345,7 +346,6 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
     } : undefined,
   })
 
-  const cache = value.repliesUnavailable ? 'bypass' : status
   options.onProgress?.({ stage: 'render', source: value.source, cache })
   return { ...renderSnapshot(value, format, thread, userinfo, canonicalUrl, id, compact), cache }
 }
@@ -398,7 +398,7 @@ export function markdownResponse(result: ConvertSuccess, asJson = false, asHtml 
 
   if (result.cache !== 'bypass') {
     sharedHeaders['Cache-Control'] = cacheControlHeader()
-    sharedHeaders['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result.source) ?? vercelCacheControlHeader()
+    sharedHeaders['Vercel-CDN-Cache-Control'] = fallbackConversionCdnHeader(result) ?? vercelCacheControlHeader()
   } else {
     sharedHeaders['Cache-Control'] = 'no-store'
     sharedHeaders['Vercel-CDN-Cache-Control'] = 'no-store'
