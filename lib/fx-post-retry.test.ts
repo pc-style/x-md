@@ -65,7 +65,7 @@ describe('FxTwitter post read retries', () => {
         calls.push(host)
         if (host === 'primary.example') return errorResponse
         if (host === 'standby.example') return Response.json({ status: focal })
-        return Response.json({ text: 'Post from syndication' })
+        return Response.json({ id_str: '200', text: 'Post from syndication' })
       }))
 
       const result = await convert()
