@@ -765,7 +765,7 @@ function isFxPostReadFailure(error: unknown): boolean {
   )
 }
 
-async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T | undefined): Promise<T> {
+async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T | undefined, knownParent = false): Promise<T> {
   const read = async (base: string) => {
     const post = getPost(await fxFetchJson<FxApiResponse>(path, undefined, base))
     if (post === undefined) throw new FxPostPayloadMissingError()
@@ -777,7 +777,13 @@ async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T |
   } catch (error) {
     if (!isFxPostReadFailure(error)) throw error
     const second = pickFxBaseAvoiding([first], browseFallback)
-    if (!second) throw error
+    if (!second) {
+      if (knownParent && error instanceof ConvertError && error.code === 'not_found' &&
+        (browseFallback || FX_BASES.some((base) => base !== first))) {
+        throw new ConvertError(503, 'Another FxTwitter base could not confirm that the parent is missing. Retry shortly.', 'upstream_unavailable', 30)
+      }
+      throw error
+    }
     try {
       return await read(second)
     } catch (backupError) {
@@ -790,8 +796,8 @@ async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T |
   }
 }
 
-export async function fetchFxStatus(id: string): Promise<FxTweet> {
-  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet)
+export async function fetchFxStatus(id: string, knownParent = false): Promise<FxTweet> {
+  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet, knownParent)
 }
 
 /** The known parent could not be fetched; retry rather than drop the context. */
@@ -830,7 +836,7 @@ export async function fetchFxConversationChain(
 
     const hasContext = walked.length > 0
     try {
-      const tweet = await fetchFxStatus(currentId)
+      const tweet = await fetchFxStatus(currentId, walked.length > 0)
       walked.push(tweet)
       if (!matchesStatus(tweet, currentId)) {
         throw new ConvertError(502, 'Provider did not return the requested parent post.', 'fxtwitter_mismatched_post')

@@ -100,6 +100,28 @@ describe('FxTwitter post read retries', () => {
       : { status: 502, code: 'upstream_error' })
   })
 
+  test('a lone standby miss for a known parent does not cache an incomplete thread', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      calls.push(input)
+      if (input.endsWith('/status/201')) {
+        return new URL(input).host === 'primary.example' ? throttled() : Response.json({ status: { ...focal, id: '201' } })
+      }
+      if (input.endsWith('/thread/200')) {
+        return Response.json({ thread: [{ ...focal, replying_to: { status: '100' } }] })
+      }
+      return new URL(input).host === 'standby.example' ? miss() : Response.json({ status: parent })
+    }))
+
+    await fetchFxStatus('201')
+    const request = () => convertTweet({ url, thread: 'full', replies: 'off', full: true })
+    await expect(request()).rejects.toMatchObject({ status: 502, code: 'upstream_error', retryAfter: 30 })
+    expect(calls.slice(2)).toEqual(['https://standby.example/2/thread/200', 'https://standby.example/2/status/100'])
+
+    resetFxPool()
+    await expect(request()).resolves.toMatchObject({ postCount: 2, body: expect.stringContaining('Parent post body') })
+  })
+
   test('a private post is authoritative and never asks the standby', async () => {
     const fetchMock = vi.fn(async () => Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 }))
     vi.stubGlobal('fetch', fetchMock)
