@@ -511,9 +511,9 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
       }
     }
 
-    // Never overwrite a retained live page with snippets during an outage.
+    // Never overwrite a retained live page with snippets or an empty page during an outage.
+    if (hasRetainedPage()) throw outage ?? new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
     const webIndexEligible = !truthy(input.require_live) && ['latest', 'top'].includes(feed) && page === 1 && !tagged
-    if (webIndexEligible && hasRetainedPage()) throw outage ?? new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
     const firecrawl = webIndexEligible ? await import('./firecrawl.js') : undefined
     if (firecrawl?.firecrawlSearchConfigured()) {
       try {
@@ -536,7 +536,7 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
   if (resource === 'replies') {
     if (!input.id || !/^\d{1,25}$/.test(input.id)) throw new ConvertError(400, '`id` must be a numeric post id.', 'invalid_option')
     if (input.cursor || page !== 1) throw new ConvertError(400, 'Replies are a bounded sample and do not support pagination.', 'invalid_option')
-    const posts = await fetchFxConversationReplies(input.id, 'recency', limit)
+    const posts = await fetchFxConversationReplies(input.id, 'recency', limit, undefined, true)
     return { resource, posts, page, limit, source: 'fxtwitter' as const }
   }
   const handle = validHandle(input.handle)

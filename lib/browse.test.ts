@@ -502,6 +502,15 @@ describe('cache lookup and admission', () => {
     expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
   })
 
+  test('an ambiguous empty continuation page never replaces its retained live page', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello', cursor: 'fxtwitter:page2' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockResolvedValue({ results: [], noTimeline: true })
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+  })
+
   test('only shared outages can serve matching expired search pages, without extending their lifetime', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const start = Date.now()
@@ -780,7 +789,7 @@ test('direct replies have bounded sample semantics, without fake pagination', as
   const result=await browse({resource:'replies',id:'20',limit:100})
   expect(result.posts).toEqual([post])
   expect(result.nextCursor).toBeUndefined()
-  expect(fetchFxConversationReplies).toHaveBeenCalledWith('20','recency',100)
+  expect(fetchFxConversationReplies).toHaveBeenCalledWith('20','recency',100,undefined,true)
   await expect(browse({resource:'replies',id:'20',cursor:'next'})).rejects.toMatchObject({code:'invalid_option'})
 })
 

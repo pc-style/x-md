@@ -22,8 +22,8 @@ test('an ambiguous conversation miss tries the other base, but a private post do
     .mockResolvedValueOnce(Response.json({ replies: [{ id: '21', replying_to: { status: '20' } }] }))
     .mockResolvedValueOnce(Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 }))
   vi.stubGlobal('fetch', fetcher)
-  await expect(fetchFxConversationReplies('20')).resolves.toMatchObject([{ id: '21' }])
-  await expect(fetchFxConversationReplies('22')).rejects.toMatchObject({ code: 'private_tweet' })
+  await expect(fetchFxConversationReplies('20', 'likes', 10, undefined, true)).resolves.toMatchObject([{ id: '21' }])
+  await expect(fetchFxConversationReplies('22', 'likes', 10, undefined, true)).rejects.toMatchObject({ code: 'private_tweet' })
   expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual(['fx-a.example', 'fx-b.example', 'fx-a.example'])
 })
 

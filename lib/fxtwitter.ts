@@ -299,7 +299,7 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
     if (signal?.aborted) throw error
     // A base that cannot be reached or times out sits out like one answering 5xx,
     // so the rest of the pool stops sending it traffic.
-    if (FX_BASES.length > 1) coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
+    if (FX_BASES.length > 1 || base === browseFallback) coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
     throw new ConvertError(502, 'Failed to reach FxTwitter API.', 'fxtwitter_network')
   }
 
@@ -309,13 +309,13 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
     const deadline = Math.max(coolUntil.get(base) ?? 0, now + retryAfter * 1000)
     coolUntil.set(base, deadline)
     // With more than one base the caller can retry at once on another one.
-    throw new ConvertError(503, 'FxTwitter is rate limiting x.md right now.', 'upstream_rate_limited', FX_BASES.length > 1 ? 0 : Math.ceil((deadline - now) / 1000))
+    throw new ConvertError(503, 'FxTwitter is rate limiting x.md right now.', 'upstream_rate_limited', FX_BASES.length > 1 || base === browseFallback ? 0 : Math.ceil((deadline - now) / 1000))
   }
   // A self-hosted instance whose accounts are exhausted answers 5xx rather than
   // 429; in a pool that base sits out briefly and the page moves to the next one.
   // Search has its own breaker. A search-only outage must not disable profile reads.
   const searchOnly = path.startsWith('2/search?') && !response.headers.has('retry-after')
-  if (response.status >= 500 && FX_BASES.length > 1 && !searchOnly) {
+  if (response.status >= 500 && (FX_BASES.length > 1 || base === browseFallback) && !searchOnly) {
     coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + Math.max(FX_UPSTREAM_ERROR_COOLDOWN_MS, (retryAfterSeconds(response.headers.get('retry-after')) ?? 0) * 1000)))
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_rate_limited', 0)
   }
@@ -551,7 +551,8 @@ export async function fetchFxProfileStatuses(
         if (error instanceof ConvertError && error.code === 'not_found') {
           if (base) missed.push(base)
           if (attempt + 1 < attempts && (cursor || missed.length < FX_BASES.length + Number(!!fallback))) continue
-          if (best.results.length) return { kind: 'short', best }
+          // Bulk walks must still see a missing page so the import reports truncation.
+          if (options.browse && best.results.length) return { kind: 'short', best }
           if (!cursor) return { kind: 'error', error: new ConvertError(503, 'X profile timeline could not be resolved upstream. Retry shortly.', 'upstream_unavailable', 30) }
           return { kind: 'missed' }
         }
@@ -821,6 +822,8 @@ export async function fetchFxConversationReplies(
   rankingMode: FxReplyRanking = 'likes',
   limit = 10,
   signal?: AbortSignal,
+  /** Only the replies route retries; a conversion's optional reply sample stays one request. */
+  browse = false,
 ): Promise<FxTweet[]> {
   const query = encodeQuery({ ranking_mode: rankingMode })
   const path = `2/conversation/${encodeURIComponent(id)}?${query}`
@@ -834,7 +837,7 @@ export async function fetchFxConversationReplies(
       break
     } catch (error) {
       // A deployment can report every conversation missing during a session outage.
-      if (signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
+      if (!browse || signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
       const other = asked.length === 1 ? pickFxBaseAvoiding(asked, browseFallback) : availableStandby(asked)
       if (!other) throw error
       base = other

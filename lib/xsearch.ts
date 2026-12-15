@@ -173,7 +173,7 @@ export function tweetToFx(tweet: Tweet): FxTweet {
   }
 }
 
-type Failure = { kind: keyof typeof cooldowns | 'request'; detail: string }
+type Failure = { kind: keyof typeof cooldowns | 'request' | 'rejected'; detail: string }
 
 export async function syncSearchHealth(): Promise<void> {
   // Separate keys prevent a late transient failure shortening an auth cooldown.
@@ -204,7 +204,10 @@ async function classify(error: unknown): Promise<Failure> {
     const status = error.response.status
     if (status === 429) return { kind: 'rate_limit', detail: `HTTP 429` }
     if (status === 401 || status === 403) return { kind: 'auth', detail: `HTTP ${status}` }
-    if (status === 400 || status === 414 || status === 422) return { kind: 'request', detail: `HTTP ${status}` }
+    // Only an oversized query is certainly the caller's. X also answers 400 or 422
+    // when its GraphQL contract shifts under the scraper, which is an outage.
+    if (status === 414) return { kind: 'request', detail: `HTTP ${status}` }
+    if (status === 400 || status === 422) return { kind: 'rejected', detail: `HTTP ${status}` }
     return { kind: 'transient', detail: `HTTP ${status}` }
   }
   const message = String(error)
@@ -366,6 +369,12 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       const { kind, detail } = await classify(error)
       // A rejected query or cursor says nothing about the health of this session.
       if (kind === 'request') throw new ConvertError(400, 'The search provider rejected `q` or `cursor`. Check the query and restart without a cursor.', 'invalid_option')
+      // Ambiguous: a bad cursor or an X-side change. Cooling sessions would let one
+      // caller bench every account, so stop here and report the outage path.
+      if (kind === 'rejected') {
+        console.warn(`[xsearch] session ${state.session.id} rejected: ${detail}`)
+        break
+      }
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined

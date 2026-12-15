@@ -52,6 +52,38 @@ test('a browse standby recovers reads without receiving search queries or bulk w
   await expect(fetchFxProfile('ada')).resolves.toMatchObject({ screen_name: 'ada' })
   await expect(fetchFxProfileStatuses('ada', undefined, 100, { browse: true, retries: 2 })).resolves.toMatchObject({ results: [{ id: '21' }] })
   await expect(fetchFxConnections('ada', 'following')).resolves.toMatchObject({ results: [{ id: '21' }] })
-  await expect(fetchFxConversationReplies('20')).resolves.toMatchObject([{ id: '21' }])
+  // A conversion's optional reply sample stays on the main pool.
+  await expect(fetchFxConversationReplies('20')).rejects.toMatchObject({ status: 404 })
+  await expect(fetchFxConversationReplies('20', 'recency', 10, undefined, true)).resolves.toMatchObject([{ id: '21' }])
   expect(standby).toEqual(['/2/profile/ada', '/2/profile/ada/statuses', '/2/profile/ada/following', '/2/conversation/20'])
+})
+
+test('an unreachable standby sits out instead of being asked on every read', async () => {
+  vi.resetModules()
+  vi.stubEnv('FXTWITTER_BASE_URL', 'https://primary.example')
+  const single = await import('./fxtwitter.js')
+  vi.unstubAllEnvs()
+  const standby = vi.fn()
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (new URL(url).host !== 'standby.example') return Response.json({ code: 404 }, { status: 404 })
+    standby()
+    throw new TypeError('connection refused')
+  }))
+  for (let i = 0; i < 3; i += 1) await expect(single.fetchFxConnections('ada', 'followers')).rejects.toBeDefined()
+  expect(standby).toHaveBeenCalledTimes(1)
+})
+
+test('a bulk walk still reports a page that went missing after a short answer', async () => {
+  const answers = () => {
+    let first = true
+    return vi.fn(async () => {
+      if (!first) return Response.json({ code: 404 }, { status: 404 })
+      first = false
+      return Response.json({ results: [{ id: '21' }] })
+    })
+  }
+  vi.stubGlobal('fetch', answers())
+  await expect(fetchFxProfileStatuses('ada', 'c', 100, { retries: 2 })).rejects.toMatchObject({ code: 'partial_upstream_failure' })
+  vi.stubGlobal('fetch', answers())
+  await expect(fetchFxProfileStatuses('ada', 'c', 100, { browse: true, retries: 2 })).resolves.toMatchObject({ results: [{ id: '21' }] })
 })
