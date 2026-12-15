@@ -200,4 +200,57 @@ describe('status conversion deadline and non-blocking replies', () => {
     expect(hosts).toContain('api.context.dev')
     expect(elapsed).toBeLessThan(600)
   })
+
+  test('stalled quoted-post retries across primary and standby still leave budget for healthy later fallbacks', async () => {
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_test_key'
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input)
+      calls.push(`${url.host}${url.pathname}`)
+      if (url.pathname === '/2/status/200') {
+        return new Promise((resolve) => setTimeout(() => resolve(Response.json({
+          status: {
+            id: '200',
+            text: 'The start of a long post…',
+            truncated: true,
+            quoted_status_id_str: '456',
+            author: { screen_name: 'ada' },
+          },
+        })), 150))
+      }
+      if (url.pathname === '/2/status/456') {
+        return hangUntilAborted(init?.signal)
+      }
+      if (url.host === 'cdn.syndication.twimg.com') {
+        return Promise.resolve(new Response('not found', { status: 404 }))
+      }
+      if (url.host === 'api.context.dev') {
+        return Promise.resolve(Response.json({
+          url: 'https://x.com/ada/status/200',
+          markdown: [
+            '# ada on X',
+            '## Conversation',
+            '- [@ada](https://x.com/ada)',
+            '[ada](https://x.com/ada)',
+            '[@ada](https://x.com/ada)',
+            'The start of a long post and the complete remainder recovered by Context.dev.',
+            '[3:50 PM · Mar 21, 2026](https://x.com/ada/status/200)·',
+          ].join('\n\n'),
+        }))
+      }
+      return hangUntilAborted(init?.signal)
+    }))
+
+    const started = performance.now()
+    const result = await fetchPosts('ada', '200', 'off', 'full', 'off', {
+      deadlineMs: 600,
+      fxAttemptTimeoutMs: 250,
+    })
+    const elapsed = performance.now() - started
+
+    expect(result.tweets[0]?.text).toBe('The start of a long post and the complete remainder recovered by Context.dev.')
+    expect(result.gaps).toEqual(['quoted post'])
+    expect(calls.some((call) => call.startsWith('api.context.dev'))).toBe(true)
+    expect(elapsed).toBeLessThan(600)
+  })
 })

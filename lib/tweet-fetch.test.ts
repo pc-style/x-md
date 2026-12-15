@@ -326,6 +326,7 @@ describe('fetchPosts provider fallbacks', () => {
     expect(fetchFxStatus).toHaveBeenNthCalledWith(2, '456', false, {
       signal: expect.any(AbortSignal),
       timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+      budgetMs: expect.any(Number),
     })
   })
 
@@ -608,5 +609,45 @@ describe('fetchPosts provider fallbacks', () => {
       budgetMs: expect.any(Number),
     })
     expect(vi.mocked(fetchFxThread).mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  })
+
+  test('a stalled quoted-post fetch leaves budget for later fallbacks', async () => {
+    vi.useFakeTimers()
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_secret_test'
+    vi.mocked(fetchFxStatus)
+      .mockResolvedValueOnce({ id: '123', text: 'The start of a long post…', truncated: true, quoted_status_id_str: '456' })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValueOnce(undefined)
+    vi.mocked(fetchContextDevStatus).mockResolvedValueOnce({
+      id: '123',
+      text: 'The start of a long post and the complete remainder recovered by Context.dev.',
+    })
+
+    const started = Date.now()
+    let finishedAt = 0
+    const pending = fetchPosts('alice', '123', 'off').then((value) => {
+      finishedAt = Date.now()
+      return value
+    })
+    await vi.advanceTimersByTimeAsync(CONVERSION_DEADLINE_MS)
+    const result = await pending
+
+    expect(result).toMatchObject({
+      source: 'fxtwitter',
+      tweets: [{
+        id: '123',
+        text: 'The start of a long post and the complete remainder recovered by Context.dev.',
+        quoted_status_id_str: '456',
+        context: 'post',
+      }],
+      gaps: ['quoted post'],
+    })
+    expect(finishedAt - started).toBeLessThan(CONVERSION_DEADLINE_MS)
+    expect(fetchFxStatus).toHaveBeenNthCalledWith(2, '456', false, {
+      signal: expect.any(AbortSignal),
+      timeoutMs: FX_POST_ATTEMPT_TIMEOUT_MS,
+      budgetMs: expect.any(Number),
+    })
+    expect(vi.mocked(fetchFxStatus).mock.calls[1]?.[2]?.signal?.aborted).toBe(true)
   })
 })
