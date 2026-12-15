@@ -18,31 +18,40 @@ import { redisConfig, redisPipeline, type RedisCommand } from '../lib/redis.js'
 const apply = process.argv.includes('--apply')
 const config = redisConfig()
 if (!config) throw new Error('Set KV_REST_API_URL and KV_REST_API_TOKEN (or the UPSTASH_REDIS_REST_* pair).')
-const run = <T>(commands: RedisCommand[]) => redisPipeline<T>(config, commands, 30_000)
+async function run<T>(commands: RedisCommand[]) {
+  const replies = await redisPipeline<T>(config!, commands, 30_000)
+  const failed = replies.find((reply) => reply.error)
+  if (failed) throw new Error(`${commands[replies.indexOf(failed)][0]} failed: ${failed.error}`)
+  return replies
+}
 
-// Keys without an expiry, grouped by handle.
-const handles = new Map<string, string[]>()
+// Keys without an expiry, grouped by handle. SCAN can return a key twice.
+const handles = new Map<string, Set<string>>()
 let cursor = '0'
 do {
   const [scan] = await run<[string, string[]]>([['SCAN', cursor, 'MATCH', 'hist:*', 'COUNT', 1000]])
-  if (scan.error || !scan.result) throw new Error(`SCAN failed: ${scan.error}`)
-  const [next, keys] = scan.result
+  const [next, keys] = scan.result!
   cursor = next
   if (!keys.length) continue
   const ttls = await run<number>(keys.map((key) => ['TTL', key]))
   keys.forEach((key, i) => {
     if (ttls[i].result !== -1) return
     const handle = key.slice('hist:'.length, key.lastIndexOf(':'))
-    handles.set(handle, [...(handles.get(handle) ?? []), key])
+    handles.set(handle, (handles.get(handle) ?? new Set()).add(key))
   })
 } while (cursor !== '0')
 
 const now = Date.now()
+const archives = [...handles]
+const updated: (string | null | undefined)[] = []
+for (let i = 0; i < archives.length; i += 500) {
+  const replies = await run<string | null>(archives.slice(i, i + 500).map(([handle]) => ['HGET', `hist:${handle}:index`, 'updated_at']))
+  updated.push(...replies.map((reply) => reply.result))
+}
 let deleted = 0
 const commands: RedisCommand[] = []
-for (const [handle, keys] of handles) {
-  const [updated] = await run<string | null>([['HGET', `hist:${handle}:index`, 'updated_at']])
-  const last = Date.parse(updated.result ?? '') || now
+for (const [i, [, keys]] of archives.entries()) {
+  const last = Date.parse(updated[i] ?? '') || now
   const at = Math.floor((last + ARCHIVE_TTL_SECONDS * 1000) / 1000)
   if (at * 1000 <= now) deleted += 1
   // EXPIREAT in the past deletes the key.
@@ -56,9 +65,7 @@ if (!apply) {
   let set = 0
   for (let i = 0; i < commands.length; i += 500) {
     const replies = await run(commands.slice(i, i + 500))
-    const failed = replies.find((reply) => reply.error)
-    if (failed) throw new Error(`EXPIREAT failed: ${failed.error}`)
     set += replies.filter((reply) => reply.result === 1).length
   }
-  console.log(`Set ${set} of ${commands.length} expiries; the rest were renewed by an import meanwhile.`)
+  console.log(`Set ${set} of ${commands.length} expiries.${set < commands.length ? ' Imports renewed the rest meanwhile.' : ''}`)
 }

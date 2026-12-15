@@ -35,6 +35,7 @@ function fakeUpstash() {
       case 'SET': if (strings.has(args[0])) return null; strings.set(args[0], args[1]); return 'OK'
       case 'EVAL': if (args[0].includes('ZREMRANGEBYSCORE')) return 1; if (strings.get(args[2]) === args[3]) strings.delete(args[2]); return 1
       case 'ZREM': return 1
+      case 'DEL': return args.filter((key) => [strings, hashes, zsets].some((store) => store.delete(key))).length
       case 'EXPIRE': if (!strings.has(args[0]) && !hashes.has(args[0]) && !zsets.has(args[0])) return 0; ttls.set(args[0], Number(args[1])); return 1
       case 'HGETALL': return [...(hashes.get(args[0]) ?? [])].flat()
       case 'HSET': { const h = hash(args[0]); for (let i = 1; i < args.length; i += 2) h.set(args[i], args[i + 1]); return 1 }

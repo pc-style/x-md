@@ -140,8 +140,12 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
       for (let i = 0; i < flat.length; i += 2) map[flat[i]] = flat[i + 1]
       // The pipeline is not atomic: at the old deadline the posts can expire
       // between the index renewal and theirs. An index whose posts are gone
-      // vouches for nothing, so the import walks again.
-      if (renew && Number(map.count ?? 0) > 0 && (ids.result === 0 || posts.result === 0)) return undefined
+      // vouches for nothing: drop what is left (the caller holds the handle's
+      // lock), so the import walks again into an empty archive.
+      if (renew && Number(map.count ?? 0) > 0 && (ids.result === 0 || posts.result === 0)) {
+        await run([['DEL', k.index, k.ids, k.posts]])
+        return undefined
+      }
       return { handle: map.handle ?? handle, count: Number(map.count ?? 0), oldest: map.oldest || undefined, newest: map.newest || undefined, updated_at: map.updated_at ?? new Date(0).toISOString(), floor_reached: map.floor_reached === '1', covered_since: map.covered_since || undefined, covered_until: map.covered_until || undefined, incomplete: map.incomplete === '1', coverage_version: Number(map.coverage_version ?? 0) }
     },
     async writeIndex(index) {
