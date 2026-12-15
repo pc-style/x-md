@@ -13,6 +13,8 @@
  *   hist:{handle}:ids    zset   member = post id, score = post time in ms, from
  *                               the id's snowflake (dates carry whole seconds)
  *   hist:{handle}:posts  hash   post id -> JSON
+ * All three expire `ARCHIVE_TTL_SECONDS` after the account's last import, so
+ * archives nobody imports again leave the store instead of filling it.
  * Reads are bounded to the posts a response can use (a 3,500-post archive is
  * ~10 MB of JSON, half a second to move), and a write is one parallel round
  * of pipelined chunks; X costs seconds per page.
@@ -70,6 +72,8 @@ const WRITE_CHUNK = 150
 const WRITE_PARALLEL = 6
 /** Smallest archive read when filters may discard posts, so a filtered request does not crawl. */
 const READ_CHUNK = 200
+/** An archive expires this long after its account's last import; every import renews it. */
+export const ARCHIVE_TTL_SECONDS = 90 * 86_400
 
 // ---------------------------------------------------------------------------
 // Store
@@ -82,7 +86,8 @@ interface Entry { id: string; score: number; post?: FxTweet }
 const storeOrder = (a: Entry, b: Entry) => b.score - a.score || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
 
 interface Store {
-  readIndex(handle: string): Promise<HistoryIndex | undefined>
+  /** `renew` restarts the archive's idle expiry, for a read made by an import. */
+  readIndex(handle: string, renew?: boolean): Promise<HistoryIndex | undefined>
   writeIndex(index: HistoryIndex): Promise<void>
   /** Scores each post by postTime; resolves with the number of posts archived for the handle afterwards. */
   put(handle: string, posts: FxTweet[]): Promise<number>
@@ -117,11 +122,18 @@ function keys(handle: string) {
   return { index: `hist:${h}:index`, ids: `hist:${h}:ids`, posts: `hist:${h}:posts` }
 }
 
+/**
+ * Renew all three keys together, so an index never outlives the posts it
+ * vouches for. EXPIRE on a missing key is a no-op.
+ */
+const expire = (k: ReturnType<typeof keys>): RedisCommand[] => [k.index, k.ids, k.posts].map((key) => ['EXPIRE', key, ARCHIVE_TTL_SECONDS])
+
 function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store {
   const run = <T = unknown>(commands: RedisCommand[], timeoutMs = 5000) => redisPipeline<T>(config, commands, timeoutMs)
   return {
-    async readIndex(handle) {
-      const [reply] = await run<string[]>([['HGETALL', keys(handle).index]])
+    async readIndex(handle, renew) {
+      const k = keys(handle)
+      const [reply] = await run<string[]>([['HGETALL', k.index], ...(renew ? expire(k) : [])])
       const flat = reply.result ?? []
       if (!flat.length) return undefined
       const map: Record<string, string> = {}
@@ -129,8 +141,8 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
       return { handle: map.handle ?? handle, count: Number(map.count ?? 0), oldest: map.oldest || undefined, newest: map.newest || undefined, updated_at: map.updated_at ?? new Date(0).toISOString(), floor_reached: map.floor_reached === '1', covered_since: map.covered_since || undefined, covered_until: map.covered_until || undefined, incomplete: map.incomplete === '1', coverage_version: Number(map.coverage_version ?? 0) }
     },
     async writeIndex(index) {
-      const k = keys(index.handle).index
-      await run([['HSET', k, 'handle', index.handle, 'count', index.count, 'oldest', index.oldest ?? '', 'newest', index.newest ?? '', 'updated_at', index.updated_at, 'floor_reached', index.floor_reached ? '1' : '0', 'covered_since', index.covered_since ?? '', 'covered_until', index.covered_until ?? '', 'incomplete', index.incomplete ? '1' : '0', 'coverage_version', COVERAGE_VERSION]])
+      const k = keys(index.handle)
+      await run([['HSET', k.index, 'handle', index.handle, 'count', index.count, 'oldest', index.oldest ?? '', 'newest', index.newest ?? '', 'updated_at', index.updated_at, 'floor_reached', index.floor_reached ? '1' : '0', 'covered_since', index.covered_since ?? '', 'covered_until', index.covered_until ?? '', 'incomplete', index.incomplete ? '1' : '0', 'coverage_version', COVERAGE_VERSION], ...expire(k)])
     },
     async put(handle, posts) {
       const k = keys(handle)
@@ -144,7 +156,7 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
           zadd.push(postTime(post), post.id!)
           hset.push(post.id!, JSON.stringify(post))
         }
-        chunks.push([zadd, hset, ['ZCARD', k.ids]])
+        chunks.push([zadd, hset, ['ZCARD', k.ids], ...expire(k)])
       }
       if (!chunks.length) {
         const [count] = await run<number>([['ZCARD', k.ids]])
@@ -325,7 +337,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   }
 
   // The lock holds every other writer off this handle, so this read stays current for `record`.
-  const previous = await s.readIndex(handle)
+  const previous = await s.readIndex(handle, true)
   // Scores before version 3 held whole seconds, which every `until` inside the
   // second still matches. Re-score the stored bodies in place, so no archived
   // post goes missing; the version mismatch re-walks coverage separately.
