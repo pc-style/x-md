@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { createWorker } from './index.js'
+import * as entry from './index.js'
+import { createWorker } from './worker.js'
 
 const fetchOrigin = vi.fn<(request: Request) => Promise<Response>>()
 const loadOrigin = vi.fn(async () => ({ default: { fetch: fetchOrigin }, digestOf: vi.fn() }))
@@ -52,6 +53,10 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+})
+
+test('exports only the default Cloudflare entrypoint', () => {
+  expect(Object.keys(entry)).toEqual(['default'])
 })
 
 test('serves a Markdown HIT without waiting for its one conversion event', async () => {
