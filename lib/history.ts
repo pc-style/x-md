@@ -133,9 +133,10 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
   return {
     async readIndex(handle, renew) {
       const k = keys(handle)
-      const [reply, , ids, posts] = await run<string[] | number>([['HGETALL', k.index], ...(renew ? expire(k) : [])])
+      const [reply, renewed, ids, posts] = await run<string[] | number>([['HGETALL', k.index], ...(renew ? expire(k) : [])])
       const flat = (reply.result ?? []) as string[]
-      if (!flat.length) return undefined
+      // An index that expired just after the read would not be written back by an archive-only import.
+      if (!flat.length || renewed?.result === 0) return undefined
       const map: Record<string, string> = {}
       for (let i = 0; i < flat.length; i += 2) map[flat[i]] = flat[i + 1]
       // The pipeline is not atomic: at the old deadline the posts can expire
