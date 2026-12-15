@@ -21,6 +21,7 @@ export interface FetchResult {
   tweets: FxTweet[]
   source: FetchSource
   gaps?: PostGap[]
+  repliesUnavailable?: boolean
 }
 
 export type ContextMode = 'full' | 'thread'
@@ -46,7 +47,7 @@ function annotateAndDedupe(thread: FxTweet[], requestedId: string, replies: FxTw
   return output
 }
 
-function focalAuthorThread(thread: FxTweet[], requestedId: string, requestedHandle: string): FxTweet[] {
+export function focalAuthorThread(thread: FxTweet[], requestedId: string, requestedHandle: string): FxTweet[] {
   const focal = thread.find((tweet) => tweet.id === requestedId)
   const authorId = focal?.author?.id
   const handle = focal?.author?.screen_name?.toLowerCase() ?? requestedHandle.toLowerCase()
@@ -171,10 +172,22 @@ export async function fetchPosts(
     return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
   }
 
+  const wantReplies = repliesMode !== 'off' && contextMode !== 'thread'
+  const repliesController = new AbortController()
+  const ranking: FxReplyRanking = repliesMode === 'recent' ? 'recency' : 'likes'
+  // Thread assembly and optional ranked replies are independent upstream calls.
+  // Replies isolate their cooldown so an early reply 429 can never poison
+  // mandatory parent/thread reads, and any thread error aborts the reply fetch
+  // with UPSTREAM_CANCELLED so it neither lingers nor logs as a timeout.
+  const threadPromise = fetchFxFullThread(id)
+  const repliesPromise = wantReplies
+    ? fetchFxConversationReplies(id, ranking, 10, repliesController.signal, false, true)
+        .catch(() => undefined)
+    : Promise.resolve<FxTweet[]>([])
+
+  let threadSucceeded = false
   try {
-    // Optional replies share the provider's cooldown. Finish mandatory parent
-    // discovery first so an early reply 429 cannot silently truncate context.
-    const assembledThread = (await fetchFxFullThread(id)).filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
+    const assembledThread = (await threadPromise).filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
     const focal = assembledThread.find(post => matchesStatus(post, id))
     if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
     const result = postGaps(focal).length ? await fetchStatusWithFallback(handle, id, focal, false) : undefined
@@ -182,15 +195,17 @@ export async function fetchPosts(
     const thread = contextMode === 'thread'
       ? focalAuthorThread(enrichedThread, id, handle)
       : enrichedThread
-    if (repliesMode === 'off' || contextMode === 'thread') {
-      return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
+    threadSucceeded = true
+    // Use the provider's timeout: a fast focal post doesn't imply replies are stalled.
+    const replies = await repliesPromise
+    return {
+      ...withGaps(annotateAndDedupe(thread, id, (replies ?? []).map(normalizePostText)), 'fxtwitter'),
+      ...(replies === undefined && { repliesUnavailable: true }),
     }
-
-    const ranking: FxReplyRanking = repliesMode === 'recent' ? 'recency' : 'likes'
-    const replies = (await fetchFxConversationReplies(id, ranking, 10).catch(() => [])) ?? []
-    return withGaps(annotateAndDedupe(thread, id, replies.map(normalizePostText)), 'fxtwitter')
   } catch (error) {
     if (isHardNotFound(error) || error instanceof ParentContextThrottleError) throw error
+  } finally {
+    if (!threadSucceeded) repliesController.abort(UPSTREAM_CANCELLED)
   }
 
   const result = await fetchStatusWithFallback(handle, id, undefined, false)

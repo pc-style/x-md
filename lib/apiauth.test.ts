@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { apiKeyRequired, callerHeaders, keyRequirementFailure, resolveCaller } from './apiauth.js'
+import { callerHeaders, keyRequirementFailure, resolveCaller } from './apiauth.js'
+import { apiKeyRequired } from './http.js'
 import { createApiKey, getApiKey } from './apikeys.js'
 import { resetKv } from './kv.js'
 

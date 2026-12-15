@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { defaultCacheTtlSeconds } from './cache-policy.js'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 
 export type CacheStatus = 'hit' | 'miss' | 'bypass'
 
@@ -12,6 +13,24 @@ interface CacheEnvelope<T> {
   expiresAt: number
   storedAt: number
   retainUntil?: number
+}
+
+const COMPRESS_PREFIX = 'z1:'
+const COMPRESS_MIN_BYTES = 512
+
+function encodeEnvelope<T>(entry: CacheEnvelope<T>): string {
+  const raw = JSON.stringify(entry)
+  if (raw.length < COMPRESS_MIN_BYTES) return raw
+  const compressed = deflateRawSync(Buffer.from(raw, 'utf8')).toString('base64')
+  const encoded = `${COMPRESS_PREFIX}${compressed}`
+  return encoded.length < raw.length ? encoded : raw
+}
+
+function decodeEnvelope<T>(raw: string): CacheEnvelope<T> | undefined {
+  const json = raw.startsWith(COMPRESS_PREFIX)
+    ? inflateRawSync(Buffer.from(raw.slice(COMPRESS_PREFIX.length), 'base64')).toString('utf8')
+    : raw
+  return parseEnvelope<T>(json)
 }
 
 const memory = new Map<string, CacheEnvelope<unknown>>()
@@ -149,10 +168,29 @@ async function readShared<T>(key: string): Promise<CacheEnvelope<T> | undefined>
     if (data[0]?.error) throw new Error(data[0].error)
     const raw = data[0]?.result
     if (!raw) return undefined
-    return parseEnvelope<T>(raw)
+    return decodeEnvelope<T>(raw)
   } catch (error) {
     console.warn(`[cache] shared read failed: ${String(error).slice(0, 120)}`)
     return undefined
+  }
+}
+
+async function readSharedMany<T>(keys: readonly string[]): Promise<Array<CacheEnvelope<T> | undefined>> {
+  const config = redisConfig()
+  if (!config || keys.length === 0) return keys.map(() => undefined)
+  if (keys.length === 1) return [await readShared<T>(keys[0]!)]
+  try {
+    const data = await redisPipeline<Array<string | null>>(config, [['MGET', ...keys.map(sharedKey)]], 3000)
+    if (data[0]?.error) throw new Error(data[0].error)
+    const raws = data[0]?.result ?? []
+    return keys.map((_, i) => {
+      const raw = raws[i]
+      if (!raw) return undefined
+      try { return decodeEnvelope<T>(raw) } catch { return undefined }
+    })
+  } catch (error) {
+    console.warn(`[cache] shared read failed: ${String(error).slice(0, 120)}`)
+    return keys.map(() => undefined)
   }
 }
 
@@ -161,7 +199,7 @@ async function writeShared<T>(key: string, entry: CacheEnvelope<T>, ttl: number)
   if (!config) return
   const seconds = Math.max(1, Math.ceil(ttl / 1000))
   try {
-    const data = await redisPipeline(config, [['SET', sharedKey(key), JSON.stringify(entry), 'EX', seconds]], 3000)
+    const data = await redisPipeline(config, [['SET', sharedKey(key), encodeEnvelope(entry), 'EX', seconds]], 3000)
     if (data[0]?.error) throw new Error(data[0].error)
   } catch (error) {
     console.warn(`[cache] shared write failed: ${String(error).slice(0, 120)}`)
@@ -182,12 +220,23 @@ export function buildCacheKey(parts: Record<string, string | number>): string {
     .join('&')
 }
 
-export async function getCached<T>(key: string): Promise<{ value: T; status: CacheStatus } | undefined> {
+interface SnapshotFallback<T> {
+  key: string
+  derive: (full: T) => T | undefined
+}
+
+export async function getCached<T>(key: string, fallback?: SnapshotFallback<T>): Promise<{ value: T; status: CacheStatus } | undefined> {
   const mem = readMemory<T>(key)
   if (mem) return mem
 
-  return singleFlight(lookups, key, async () => {
-    const shared = await readShared<T>(key)
+  if (fallback) {
+    const hot = readMemory<T>(fallback.key)
+    const value = hot && fallback.derive(hot.value)
+    if (value !== undefined) return { value, status: 'hit' }
+  }
+  const lookupKey = fallback ? JSON.stringify([key, fallback.key]) : key
+  return singleFlight(lookups, lookupKey, async () => {
+    const [shared, full] = fallback ? await readSharedMany<T>([key, fallback.key]) : [await readShared<T>(key)]
     const fromShared = readEnvelope(shared)
     if (fromShared !== undefined && shared) {
       touchMemory(key, shared)
@@ -195,6 +244,15 @@ export async function getCached<T>(key: string): Promise<{ value: T; status: Cac
       return { value: fromShared, status: 'hit' as const }
     }
 
+    if (fallback) {
+      const entry = readEnvelope(full) !== undefined ? full : await readDisk<T>(fallback.key)
+      if (entry && readEnvelope(entry) !== undefined) {
+        touchMemory(fallback.key, entry)
+        pruneMemory()
+        const value = fallback.derive(entry.value)
+        if (value !== undefined) return { value, status: 'hit' as const }
+      }
+    }
     const disk = await readDisk<T>(key)
     const fromDisk = readEnvelope(disk)
     if (fromDisk !== undefined && disk) {
@@ -244,7 +302,9 @@ export async function setCached<T>(key: string, value: T, ttl = ttlMs(), retainM
   await Promise.all([writeShared(key, entry, Math.max(ttl, retainMs)), writeDisk(key, entry)])
 }
 
-export interface WithCacheOptions {
+export interface WithCacheOptions<T = unknown> {
+  /** Read a broader snapshot in the same round trip without renewing its age. */
+  fallback?: SnapshotFallback<T>
   /**
    * Settles once the caller may be answered: served, charged deeper, or sent
    * to the origin. The lookup runs while it is pending, since a lookup commits
@@ -274,7 +334,7 @@ export async function withCache<T>(
   fn: () => Promise<T>,
   ttlFor?: (value: T) => number | undefined,
   flightKey?: string,
-  options: WithCacheOptions = {},
+  options: WithCacheOptions<T> = {},
 ): Promise<{ value: T; status: CacheStatus }> {
   const { admission, defer, ungatedHits } = options
   if (nocache || cacheDisabled()) {
@@ -297,7 +357,7 @@ export async function withCache<T>(
     return { value: await pending as T, status: 'miss' }
   }
 
-  let hit = await getCached<T>(key)
+  let hit = await getCached<T>(key, options.fallback)
   if (admission && !(ungatedHits && hit)) {
     await admission
     // Another caller's fill may have landed while the verdict was pending.
@@ -309,7 +369,9 @@ export async function withCache<T>(
   const value = await singleFlight(fills, fillKey, async (release) => {
     const fetchedAt = Date.now()
     const value = await fn()
-    const write = setCached(key, value, ttlFor?.(value) ?? ttlMs(), options.retainFor?.(value), fetchedAt)
+    const ttl = ttlFor?.(value) ?? ttlMs()
+    if (ttl === 0) return value
+    const write = setCached(key, value, ttl, options.retainFor?.(value), fetchedAt)
     // setCached publishes hot memory synchronously. New callers must read its
     // expiry instead of joining this value while a slow durable write finishes.
     release()

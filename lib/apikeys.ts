@@ -8,6 +8,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { kv } from './kv.js'
+import { redisConfig, redisPipeline } from './redis.js'
 
 export interface ApiKeyRecord {
   id: string
@@ -114,6 +115,10 @@ export async function deleteApiKey(id: string): Promise<boolean> {
   return true
 }
 
+const RESOLVE_KEY_LUA = `local id = redis.call('GET', KEYS[1])
+if not id then return nil end
+return { redis.call('GET', 'apikey:rec:' .. id), redis.call('GET', 'apikey:last:' .. id) }`
+
 /**
  * Resolve a presented secret. Returns the record for a valid, enabled key;
  * `'invalid'` when a key was presented but is unknown or disabled; `null` when
@@ -124,7 +129,18 @@ export async function resolveApiKey(raw: string | undefined | null): Promise<Api
   // The token is attacker-chosen and its request skips the CDN, so a malformed
   // one must not cost a billed store command.
   if (!SECRET_SHAPE.test(raw)) return 'invalid'
-  const id = await kv().get(hashKey(hashSecret(raw)))
+  const hk = hashKey(hashSecret(raw))
+  const config = redisConfig()
+  if (config) {
+    const [reply] = await redisPipeline<[string | null, string | null] | null>(config, [['EVAL', RESOLVE_KEY_LUA, 1, hk]], 3000)
+    if (reply?.error) throw new Error(reply.error)
+    const pair = reply?.result
+    if (!Array.isArray(pair)) return 'invalid'
+    const record = parseRecord(pair[0] ?? null, pair[1] ?? null)
+    if (!record || record.disabled) return 'invalid'
+    return record
+  }
+  const id = await kv().get(hk)
   if (!id) return 'invalid'
   const record = await getApiKey(id)
   if (!record || record.disabled) return 'invalid'

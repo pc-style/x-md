@@ -1,4 +1,4 @@
-import { providerFetch, reportProviderResponse, trackUpstream } from './server-events.js'
+import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
 import { ConvertError, ParentContextThrottleError } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
 
@@ -16,6 +16,8 @@ export const FX_BASES: readonly string[] = configuredFxBases.length > 0 ? config
 const standby = process.env.FXTWITTER_BROWSE_FALLBACK?.trim().replace(/\/+$/, '')
 const browseFallback = standby && !FX_BASES.includes(standby) ? standby : undefined
 const coolUntil = new Map<string, number>()
+/** Separate cooldown for optional parallel reply enrichment so a reply 429 never poisons mandatory parent/thread reads. */
+const repliesCoolUntil = new Map<string, number>()
 let rotation = 0
 
 /** The next base that is not cooling down; the least-recently-cooled one when all are. */
@@ -53,6 +55,7 @@ function hasReadyBase(avoid: readonly string[], fallback?: string): boolean {
 /** Test hook. */
 export function resetFxPool(): void {
   coolUntil.clear()
+  repliesCoolUntil.clear()
   rotation = 0
 }
 const UA = 'x-md/1.0'
@@ -291,9 +294,14 @@ export function retryAfterSeconds(header: string | null): number | undefined {
   return Math.max(1, Math.ceil((at - Date.now()) / 1000))
 }
 
-async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxBase()): Promise<T> {
+async function fxFetchJson<T>(
+  path: string,
+  signal?: AbortSignal,
+  base = pickFxBase(),
+  cooldownMap: Map<string, number> = coolUntil,
+): Promise<T> {
   let response: Response
-  const remaining = Math.ceil(((coolUntil.get(base) ?? 0) - Date.now()) / 1000)
+  const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
   if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
   try {
     const timeout = AbortSignal.timeout(12_000)
@@ -305,15 +313,15 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
     if (signal?.aborted) throw error
     // A base that cannot be reached or times out sits out like one answering 5xx,
     // so the rest of the pool stops sending it traffic.
-    if (FX_BASES.length > 1 || base === browseFallback) coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
+    if (FX_BASES.length > 1 || base === browseFallback) cooldownMap.set(base, Math.max(cooldownMap.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
     throw new ConvertError(502, 'Failed to reach FxTwitter API.', 'fxtwitter_network')
   }
 
   if (response.status === 429) {
     const retryAfter = retryAfterSeconds(response.headers.get('retry-after')) ?? 5
     const now = Date.now()
-    const deadline = Math.max(coolUntil.get(base) ?? 0, now + retryAfter * 1000)
-    coolUntil.set(base, deadline)
+    const deadline = Math.max(cooldownMap.get(base) ?? 0, now + retryAfter * 1000)
+    cooldownMap.set(base, deadline)
     // With more than one base the caller can retry at once on another one.
     throw new ConvertError(503, 'FxTwitter is rate limiting x.md right now.', 'upstream_rate_limited', FX_BASES.length > 1 || base === browseFallback ? 0 : Math.ceil((deadline - now) / 1000))
   }
@@ -322,7 +330,7 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   // Search has its own breaker. A search-only outage must not disable profile reads.
   const searchOnly = path.startsWith('2/search?') && !response.headers.has('retry-after')
   if (response.status >= 500 && (FX_BASES.length > 1 || base === browseFallback) && !searchOnly) {
-    coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + Math.max(FX_UPSTREAM_ERROR_COOLDOWN_MS, (retryAfterSeconds(response.headers.get('retry-after')) ?? 0) * 1000)))
+    cooldownMap.set(base, Math.max(cooldownMap.get(base) ?? 0, Date.now() + Math.max(FX_UPSTREAM_ERROR_COOLDOWN_MS, (retryAfterSeconds(response.headers.get('retry-after')) ?? 0) * 1000)))
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_rate_limited', 0)
   }
 
@@ -366,10 +374,6 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   }
 
   return data as T
-}
-
-async function fxFetch(path: string): Promise<FxApiResponse> {
-  return fxFetchJson<FxApiResponse>(path)
 }
 
 function encodeQuery(params: Record<string, string | number | undefined>): string {
@@ -656,6 +660,8 @@ export async function searchFxStatuses(
  * around a slow instance, not to double load.
  */
 export const FX_CONNECTIONS_HEDGE_MS = 800
+/** Hedge delay for status/thread reads across pooled bases: fast bases answer in ~450 ms, slow ones route around. */
+export const FX_STATUS_HEDGE_MS = 490
 
 function availableStandby(asked: readonly string[]): string | undefined {
   if (browseFallback && !asked.includes(browseFallback) && (coolUntil.get(browseFallback) ?? 0) <= Date.now()) return browseFallback
@@ -670,8 +676,8 @@ function isBrowseFailure(error: unknown): boolean {
 /**
  * Run `attempt` on the next base and, if it has not answered after `delayMs`,
  * run it again on another base that is not cooling down. The first fulfilment
- * wins. The loser is left to finish rather than aborted: the upstream has
- * already done the work, and an abort would be recorded as a provider timeout.
+ * wins and cancels any slower in-flight copies with UPSTREAM_CANCELLED (so they
+ * are not logged as timeouts and do not keep serverless functions open).
  * A failure before the hedge fires sends the hedge at once when it is about the
  * base (see isFxBaseFailure) and is reported at once otherwise; once both are in
  * flight the first failure is reported only if the other fails too, unless both
@@ -679,20 +685,37 @@ function isBrowseFailure(error: unknown): boolean {
  * hedge does not fire: a second copy on the same base would be a duplicate, not
  * a route around it.
  */
-async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number): Promise<T> {
+async function hedged<T>(
+  attempt: (base: string, signal: AbortSignal) => Promise<T>,
+  delayMs: number,
+  options: { allowStandby?: boolean } = {},
+): Promise<T> {
+  const allowStandby = options.allowStandby ?? true
   const first = pickFxBase()
-  if (FX_BASES.length < 2 && !browseFallback) return attempt(first)
+  if (FX_BASES.length < 2 && !(allowStandby && browseFallback)) {
+    return attempt(first, new AbortController().signal)
+  }
   return new Promise<T>((resolve, reject) => {
     const failures: unknown[] = []
+    const controllers = new Map<string, AbortController>()
     let started = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     let settled = false
     const asked = [first]
+    const cancelOthers = (winnerBase?: string) => {
+      for (const [b, ctrl] of controllers) {
+        if (b !== winnerBase && !ctrl.signal.aborted) ctrl.abort(UPSTREAM_CANCELLED)
+      }
+    }
+    const canFailover = (error: unknown) => allowStandby ? isBrowseFailure(error) : isFxBaseFailure(error)
     const hedge = () => {
       timer = undefined
-      if (asked.length >= FX_PROFILE_TRIES) return
+      if (settled || asked.length >= FX_PROFILE_TRIES) return
       // A slow primary can race another primary. Only failures justify standby traffic.
-      const other = confirmedProfileMiss(failures) ? availableStandby(asked) : pickFxBaseAvoiding(asked, failures.length ? browseFallback : undefined)
+      const standbyForFailure = allowStandby && failures.length ? browseFallback : undefined
+      const other = allowStandby && confirmedProfileMiss(failures)
+        ? availableStandby(asked)
+        : pickFxBaseAvoiding(asked, standbyForFailure)
       if (other) {
         asked.push(other)
         run(other)
@@ -700,18 +723,22 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
     }
     const run = (base: string) => {
       started += 1
-      attempt(base).then(
+      const ctrl = new AbortController()
+      controllers.set(base, ctrl)
+      attempt(base, ctrl.signal).then(
         (value) => {
           if (settled) return
           settled = true
           if (timer) clearTimeout(timer)
+          cancelOthers(base)
           resolve(value)
         },
         (error: unknown) => {
           if (settled) return
-          if (isFxAccountMissing(error)) {
+          if (isFxAccountMissing(error) || (error instanceof ConvertError && error.code === 'private_tweet')) {
             settled = true
             if (timer) clearTimeout(timer)
+            cancelOthers(base)
             reject(error)
             return
           }
@@ -719,9 +746,9 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
           if (timer) {
             clearTimeout(timer)
             // The first base failed in a way another base may not: ask it now.
-            if (isBrowseFailure(error)) hedge()
+            if (canFailover(error)) hedge()
             else timer = undefined
-          } else if (failures.length === started && isBrowseFailure(error)) {
+          } else if (failures.length === started && canFailover(error)) {
             // Every base asked so far failed on its own account: try one more.
             hedge()
           }
@@ -745,12 +772,21 @@ export async function fetchFxConnections(
 ): Promise<FxListResponse<FxAuthor>> {
   const query = encodeQuery({ cursor, count })
   const path = `2/profile/${encodeURIComponent(handle)}/${relation}?${query}`
-  const data = await hedged((base) => fxFetchJson<Partial<FxListResponse<FxAuthor>>>(path, undefined, base), FX_CONNECTIONS_HEDGE_MS)
+  const data = await hedged((base, signal) => fxFetchJson<Partial<FxListResponse<FxAuthor>>>(path, signal, base), FX_CONNECTIONS_HEDGE_MS)
   return { results: data.results ?? [], cursor: data.cursor }
 }
 
+async function fxFetchPooled(path: string): Promise<FxApiResponse> {
+  if (FX_BASES.length < 2) return fxFetchJson<FxApiResponse>(path)
+  return hedged(
+    (base, hedgeSignal) => fxFetchJson<FxApiResponse>(path, hedgeSignal, base),
+    FX_STATUS_HEDGE_MS,
+    { allowStandby: false },
+  )
+}
+
 export async function fetchFxStatus(id: string): Promise<FxTweet> {
-  const data = await fxFetch(`2/status/${encodeURIComponent(id)}`)
+  const data = await fxFetchPooled(`2/status/${encodeURIComponent(id)}`)
   const tweet = pickTweet(data)
   if (!tweet) {
     throw new ConvertError(404, 'Post not found.', 'not_found')
@@ -816,7 +852,7 @@ export async function fetchFxConversationChain(
 }
 
 export async function fetchFxThread(id: string): Promise<FxTweet[]> {
-  const data = await fxFetch(`2/thread/${encodeURIComponent(id)}`)
+  const data = await fxFetchPooled(`2/thread/${encodeURIComponent(id)}`)
   if (data.thread?.length) {
     return data.thread.map(normalizeTweet)
   }
@@ -835,16 +871,19 @@ export async function fetchFxConversationReplies(
   signal?: AbortSignal,
   /** Only the replies route retries; a conversion's optional reply sample stays one request. */
   browse = false,
+  /** Optional parallel enrichment isolates its 429 cooldown so it cannot poison mandatory thread/parent reads. */
+  isolateCooldown = false,
 ): Promise<FxTweet[]> {
   const query = encodeQuery({ ranking_mode: rankingMode })
   const path = `2/conversation/${encodeURIComponent(id)}?${query}`
+  const cooldownMap = isolateCooldown ? repliesCoolUntil : coolUntil
   const asked: string[] = []
   let base = pickFxBase()
   let data: FxConversationResponse
   for (;;) {
     asked.push(base)
     try {
-      data = await fxFetchJson<FxConversationResponse>(path, signal, base)
+      data = await fxFetchJson<FxConversationResponse>(path, signal, base, cooldownMap)
       break
     } catch (error) {
       // A deployment can report every conversation missing during a session outage.

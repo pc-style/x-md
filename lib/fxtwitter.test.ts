@@ -467,8 +467,9 @@ describe('fetchFxFullThread', () => {
     try {
       const result = await fetchPosts('alice', '200', 'full')
       expect(result.tweets.map(tweet => tweet.id)).toEqual(['100', '200'])
-      expect(paths).toEqual(['/2/thread/200', '/2/status/100', '/2/conversation/200'])
-      await expect(fetchFxStatus('300')).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+      expect(paths).toEqual(['/2/thread/200', '/2/conversation/200', '/2/status/100'])
+      // Isolated optional-reply cooldown keeps mandatory status reads unblocked while throttling optional replies.
+      await expect(fetchFxConversationReplies('300', 'likes', 10, undefined, false, true)).rejects.toMatchObject({ code: 'upstream_rate_limited' })
       expect(paths).toHaveLength(3)
     } finally {
       resetFxPool()
@@ -682,7 +683,7 @@ describe('fetchFxFullThread', () => {
       await expect(fetchFxConversationReplies('300')).rejects.toMatchObject({ code: 'upstream_rate_limited' })
       releaseThread()
       await result
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
     } finally {
       releaseThread()
       resetFxPool()
@@ -933,6 +934,20 @@ test('overlapping throttled requests preserve the longest provider cooldown', as
     expect(fetchMock).toHaveBeenCalledTimes(2)
   } finally {
     vi.useRealTimers()
+    resetFxPool()
+  }
+})
+
+test('isolated optional reply 429 does not poison mandatory status/thread cooldown', async () => {
+  resetFxPool()
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '30' } }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, tweet: { id: '21', text: 'parent ok' } }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    await expect(fetchFxConversationReplies('20', 'likes', 10, undefined, false, true)).rejects.toMatchObject({ code: 'upstream_rate_limited' })
+    await expect(fetchFxStatus('21')).resolves.toMatchObject({ id: '21', text: 'parent ok' })
+  } finally {
     resetFxPool()
   }
 })

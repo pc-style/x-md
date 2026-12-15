@@ -6,10 +6,11 @@
  * that carry an Authorization header, so keyed responses (and the status header
  * describing them) can never be served from cache to another caller.
  */
+import { waitUntil } from '@vercel/functions'
 import { importAllowance, resolveApiKey, touchApiKey, type ApiKeyRecord } from './apikeys.js'
 import { IMPORT_KEY } from './quotas.js'
 import type { QuotaCaller } from './ratelimit-headers.js'
-import { presentedApiKey } from './http.js'
+import { apiKeyRequired, presentedApiKey } from './http.js'
 import { clientIp } from './ratelimit.js'
 import type { SearchCaller } from './xsearch.js'
 
@@ -39,9 +40,9 @@ export async function resolveCaller(headers: Record<string, string | string[] | 
     return { caller: { kind: 'public', ip }, status: 'unverified', ip }
   }
   if (resolved === 'invalid' || resolved === null) return { caller: { kind: 'public', ip }, status: 'invalid', ip }
-  // Awaited (cheap, throttled to one write per 30s) so a fast response cannot
-  // freeze the function before the activity stamp lands; idle detection depends on it.
-  await touchApiKey(resolved)
+  // Deferred via waitUntil so the activity stamp lands without adding a serial
+  // Redis round trip to every keyed request's critical path.
+  waitUntil(touchApiKey(resolved))
   return { caller: { kind: 'key', id: resolved.id, limit: resolved.limitPer15m }, status: 'valid', record: resolved, ip }
 }
 
@@ -54,15 +55,6 @@ export function callerHeaders(resolved: ResolvedCaller): Record<string, string> 
     headers['Vercel-CDN-Cache-Control'] = 'no-store'
   }
   return headers
-}
-
-/**
- * Private mode: `X_MD_REQUIRE_API_KEY=1` makes every API route refuse callers
- * that present no valid key. Landing pages, docs and discovery documents stay
- * public; they describe the API, they are not it.
- */
-export function apiKeyRequired(): boolean {
-  return ['1', 'true'].includes(process.env.X_MD_REQUIRE_API_KEY ?? '')
 }
 
 /** The problem detail to answer with when private mode rejects `resolved`, or nothing when the caller may proceed. */

@@ -5,7 +5,7 @@ import type { FxTweet } from './fxtwitter.js'
 import { extractStatusTextFromMarkdown } from './scrape-text.js'
 import { statusId } from './post-completeness.js'
 
-const FIRECRAWL_API = 'https://api.firecrawl.dev/v1/scrape'
+const FIRECRAWL_API = 'https://api.firecrawl.dev/v2/scrape'
 const FIRECRAWL_SEARCH_API = 'https://api.firecrawl.dev/v2/search'
 const UA = 'x-md/1.0'
 

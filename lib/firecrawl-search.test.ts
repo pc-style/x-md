@@ -35,6 +35,15 @@ describe('firecrawlHitToPost', () => {
   })
 })
 
+test('fetchFirecrawlStatus uses the supported v2 scrape endpoint', async () => {
+  vi.stubEnv('FIRECRAWL_API_KEY', 'fc-test')
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ success: true, data: { markdown: 'Post body' } }))
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(fetchFirecrawlStatus('alice', '123')).resolves.toMatchObject({ id: '123', text: 'Post body' })
+  expect(fetchMock.mock.calls[0][0]).toBe('https://api.firecrawl.dev/v2/scrape')
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ url: 'https://x.com/alice/status/123', formats: ['markdown'] })
+})
+
 describe('searchFirecrawlStatuses', () => {
   test('throws 503 when unconfigured', async () => {
     vi.stubEnv('FIRECRAWL_API_KEY', '')

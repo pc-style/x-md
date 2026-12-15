@@ -10,6 +10,8 @@ export interface RenderOptions {
   userinfo: UserinfoLevel
   canonicalUrl: string
   compact?: boolean
+  /** On a cache fill, exercise metadata hidden by the first requested view. */
+  validateHidden?: boolean
 }
 
 function mediaItems(media?: FxMedia): FxMediaItem[] {
@@ -236,6 +238,10 @@ export function renderThreadMarkdown(tweets: FxTweet[], opts: RenderOptions): st
       includeAuthorMeta = true
     }
 
+    if (opts.validateHidden) {
+      if (!includeAuthorMeta && tweet.author) authorInfoBlock(tweet.author)
+      if (opts.compact || opts.format === 'obsidian') statsLine(tweet)
+    }
     lines.push(...renderSingleTweet(tweet, opts, i, tweets.length, includeAuthorMeta))
     if (i < tweets.length - 1) lines.push('---', '')
   }

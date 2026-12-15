@@ -4,7 +4,7 @@ import { convertTweet, markdownResponse, type ConvertInput } from './converter.j
 import { embedResponse } from './embed.js'
 import { fetchPosts } from './tweet-fetch.js'
 
-vi.mock('./tweet-fetch.js', () => ({ fetchPosts: vi.fn() }))
+vi.mock('./tweet-fetch.js', async importOriginal => ({ ...await importOriginal<typeof import('./tweet-fetch.js')>(), fetchPosts: vi.fn() }))
 
 const url = 'https://x.com/example/status/3'
 const tweets = [
@@ -38,6 +38,15 @@ async function read(input: ConvertInput = {}) {
   await vi.runAllTimersAsync()
   return pending
 }
+
+test('failed reply retrieval warns and leaves the next request free to recover', async () => {
+  vi.mocked(fetchPosts).mockResolvedValueOnce({ tweets, source: 'fxtwitter', repliesUnavailable: true })
+  const partial = await read()
+  expect(partial.cache).toBe('bypass')
+  expect(partial.warnings).toContain('Replies were unavailable. Retry to include them.')
+  expect((await read()).cache).toBe('miss')
+  expect((await read()).cache).toBe('hit')
+})
 
 test.each(['miss', 'hit', 'nocache'] as const)('admission gates a %s before returning content or fetching', async mode => {
   if (mode === 'hit') await read()
@@ -102,15 +111,20 @@ test('rendering a small view first keeps the full snapshot and current canonical
   expect(full.warnings).toEqual([])
 })
 
-test('retrieval options stay isolated while nocache does not replace a saved snapshot', async () => {
+test('narrower retrieval options derive from a cached full snapshot while distinct rankings and nocache fetch fresh', async () => {
   const original = await read()
-  await read({ thread: 'off' })
-  await read({ context: 'thread' })
-  await read({ replies: 'off' })
+  const single = await read({ thread: 'off' })
+  const authorThread = await read({ context: 'thread' })
+  const noReplies = await read({ replies: 'off' })
   await read({ replies: 'recent' })
   const fresh = await read({ nocache: true })
   const cached = await read({ format: 'json' })
-  expect(fetchPosts).toHaveBeenCalledTimes(6)
+  expect(fetchPosts).toHaveBeenCalledTimes(3)
+  expect(single.cache).toBe('hit')
+  expect(single.posts.map(p => p.id)).toEqual(['3'])
+  expect(authorThread.cache).toBe('hit')
+  expect(noReplies.cache).toBe('hit')
+  expect(noReplies.posts.every(p => p.context !== 'reply')).toBe(true)
   expect(fresh.cache).toBe('bypass')
   expect(fresh.fetchedAt).not.toBe(original.fetchedAt)
   expect(cached.cache).toBe('hit')
