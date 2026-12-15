@@ -105,7 +105,9 @@ function mergeMedia(base: FxMedia | undefined, candidate: FxMedia | undefined): 
     const positional = offered.length === existing.length ? offered[index] : undefined
     const match = exact || (positional && (existing.length === 1 || !thumb || !positional.thumbnail_url) ? positional : undefined)
     const url = match && playbackUrl(match)
-    return match && url ? { ...item, ...match, url, thumbnail_url: match.thumbnail_url ?? thumb } : item
+    if (!match || !url) return item
+    const fields = Object.fromEntries(Object.entries(match).filter(([, value]) => value !== undefined))
+    return { ...item, ...fields, url, thumbnail_url: match.thumbnail_url ?? thumb }
   }
   let index = 0
   const result = {
