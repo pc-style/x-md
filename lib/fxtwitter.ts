@@ -304,26 +304,34 @@ class FxResponseError extends ConvertError {
   }
 }
 
+const FX_FETCH_TIMEOUT_MS = 12_000
+
 async function fxFetchJson<T>(
   path: string,
   signal?: AbortSignal,
   base = pickFxBase(),
   cooldownMap: Map<string, number> = coolUntil,
+  timeoutMs = FX_FETCH_TIMEOUT_MS,
 ): Promise<T> {
   let response: Response
   const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
   if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
+  const timeout = AbortSignal.timeout(timeoutMs)
   try {
-    const timeout = AbortSignal.timeout(12_000)
     response = await providerFetch('fxtwitter', `${base}/${path}`, {
       headers: { Accept: 'application/json', 'User-Agent': UA },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch (error) {
-    if (signal?.aborted) throw error
+    if (signal?.aborted) throw signal.reason ?? error
+    // A shortened caller timeout caps one conversion's slice without proving the
+    // base is broken, so only the full upstream timeout cools down the pool.
+    const tightenedTimeout = timeoutMs < FX_FETCH_TIMEOUT_MS && timeout.aborted
     // A base that cannot be reached or times out sits out like one answering 5xx,
     // so the rest of the pool stops sending it traffic.
-    if (FX_BASES.length > 1 || base === browseFallback) cooldownMap.set(base, Math.max(cooldownMap.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
+    if (!tightenedTimeout && (FX_BASES.length > 1 || base === browseFallback)) {
+      cooldownMap.set(base, Math.max(cooldownMap.get(base) ?? 0, Date.now() + FX_UPSTREAM_ERROR_COOLDOWN_MS))
+    }
     throw new ConvertError(502, 'Failed to reach FxTwitter API.', 'fxtwitter_network')
   }
 
@@ -347,6 +355,7 @@ async function fxFetchJson<T>(
   if (response.status >= 500) throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', retryAfterSeconds(response.headers.get('retry-after')) ?? 30)
   let data: FxApiResponse
   try { data = await response.json() as FxApiResponse } catch {
+    if (signal?.aborted) throw signal.reason
     throw new FxResponseError(response.status, 'The data source returned an invalid response.', 'partial_upstream_failure', 10)
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -702,10 +711,12 @@ async function hedged<T>(
   attempt: (base: string, signal: AbortSignal) => Promise<T>,
   delayMs: number,
   postError?: (first: string, primaryError: unknown, backupError?: unknown) => unknown,
+  callerSignal?: AbortSignal,
 ): Promise<T> {
+  callerSignal?.throwIfAborted()
   const first = (postError ? pickFxBaseAvoiding([], browseFallback) : undefined) ?? pickFxBase()
   if (FX_BASES.length < 2 && !browseFallback) {
-    return attempt(first, new AbortController().signal)
+    return attempt(first, callerSignal ?? new AbortController().signal)
   }
   return new Promise<T>((resolve, reject) => {
     const failures = new Map<string, unknown>()
@@ -719,6 +730,21 @@ async function hedged<T>(
         if (b !== winnerBase && !ctrl.signal.aborted) ctrl.abort(UPSTREAM_CANCELLED)
       }
     }
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      callerSignal?.removeEventListener('abort', onCallerAbort)
+    }
+    const onCallerAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      cancelOthers()
+      reject(callerSignal?.reason)
+    }
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
     const canFailover = postError ? isFxPostReadFailure : isBrowseFailure
     const hedge = () => {
       timer = undefined
@@ -737,19 +763,24 @@ async function hedged<T>(
       started += 1
       const ctrl = new AbortController()
       controllers.set(base, ctrl)
-      attempt(base, ctrl.signal).then(
+      const attemptSignal = callerSignal ? AbortSignal.any([callerSignal, ctrl.signal]) : ctrl.signal
+      attempt(base, attemptSignal).then(
         (value) => {
           if (settled) return
           settled = true
-          if (timer) clearTimeout(timer)
+          cleanup()
           cancelOthers(base)
           resolve(value)
         },
         (error: unknown) => {
           if (settled) return
+          if (callerSignal?.aborted) {
+            onCallerAbort()
+            return
+          }
           if (isFxAccountMissing(error) || (error instanceof ConvertError && error.code === 'private_tweet')) {
             settled = true
-            if (timer) clearTimeout(timer)
+            cleanup()
             cancelOthers(base)
             reject(error)
             return
@@ -766,6 +797,7 @@ async function hedged<T>(
           }
           if (failures.size === started) {
             settled = true
+            cleanup()
             if (postError) reject(postError(first, failures.get(first), failures.get(asked[1])))
             else reject(confirmedProfileMiss([...failures.values()]) ?? failures.values().next().value)
           }
@@ -809,9 +841,34 @@ function isFxPostReadFailure(error: unknown): boolean {
   )
 }
 
-async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T | undefined, knownParent = false): Promise<T> {
+export interface FxPostReadOptions {
+  /** Cancels the read and prevents a backup retry once the caller's deadline has passed. */
+  signal?: AbortSignal
+  /** Per-attempt ceiling in milliseconds (defaults to 12 s). */
+  timeoutMs?: number
+  /** Total ceiling across primary + optional backup attempt; halved only when a backup base is available. */
+  budgetMs?: number
+}
+
+async function readFxPost<T>(
+  path: string,
+  getPost: (data: FxApiResponse) => T | undefined,
+  knownParent = false,
+  options: FxPostReadOptions = {},
+): Promise<T> {
+  options.signal?.throwIfAborted()
+  const now = Date.now()
+  const readyCount = [...FX_BASES, ...(browseFallback ? [browseFallback] : [])]
+    .filter((base) => (coolUntil.get(base) ?? 0) <= now).length
+  const hasSecond = readyCount >= 2
+  const attemptTimeoutMs = options.budgetMs === undefined
+    ? options.timeoutMs
+    : Math.min(
+      options.timeoutMs ?? FX_FETCH_TIMEOUT_MS,
+      Math.max(1, hasSecond ? Math.ceil(options.budgetMs / 2) : options.budgetMs),
+    )
   const read = async (base: string, signal: AbortSignal) => {
-    const post = getPost(await fxFetchJson<FxApiResponse>(path, signal, base))
+    const post = getPost(await fxFetchJson<FxApiResponse>(path, signal, base, coolUntil, attemptTimeoutMs))
     if (post === undefined) throw new FxPostPayloadMissingError()
     return post
   }
@@ -830,11 +887,11 @@ async function readFxPost<T>(path: string, getPost: (data: FxApiResponse) => T |
     if (backupError instanceof ConvertError && backupError.code === 'not_found' &&
       error instanceof ConvertError && error.code !== 'not_found') return error
     return backupError
-  })
+  }, options.signal)
 }
 
-export async function fetchFxStatus(id: string, knownParent = false): Promise<FxTweet> {
-  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet, knownParent)
+export async function fetchFxStatus(id: string, knownParent = false, options: FxPostReadOptions = {}): Promise<FxTweet> {
+  return readFxPost(`2/status/${encodeURIComponent(id)}`, pickTweet, knownParent, options)
 }
 
 /** The known parent could not be fetched; retry rather than drop the context. */
@@ -861,6 +918,7 @@ export function getParentStatusId(tweet: FxTweet): string | undefined {
 export async function fetchFxConversationChain(
   id: string,
   focal?: FxTweet,
+  options: FxPostReadOptions = {},
 ): Promise<FxTweet[]> {
   const seeded = matchesStatus(focal, id)
   const walked: FxTweet[] = seeded ? [focal] : []
@@ -873,7 +931,8 @@ export async function fetchFxConversationChain(
 
     const hasContext = walked.length > 0
     try {
-      const tweet = await fetchFxStatus(currentId, walked.length > 0)
+      options.signal?.throwIfAborted()
+      const tweet = await fetchFxStatus(currentId, walked.length > 0, options)
       walked.push(tweet)
       if (!matchesStatus(tweet, currentId)) {
         throw new ConvertError(502, 'Provider did not return the requested parent post.', 'fxtwitter_mismatched_post')
@@ -894,17 +953,17 @@ export async function fetchFxConversationChain(
   return walked
 }
 
-export async function fetchFxThread(id: string): Promise<FxTweet[]> {
+export async function fetchFxThread(id: string, options: FxPostReadOptions = {}): Promise<FxTweet[]> {
   try {
     return await readFxPost(`2/thread/${encodeURIComponent(id)}`, (data) => {
       if (Array.isArray(data.thread) && data.thread.length > 0) return data.thread.map(normalizeTweet)
       // The thread endpoint also returns the focal status when no thread is available.
       const tweet = pickTweet(data)
       return tweet?.id === id ? [tweet] : undefined
-    })
+    }, false, options)
   } catch (error) {
     if (!(error instanceof FxPostPayloadMissingError)) throw error
-    return [await fetchFxStatus(id)]
+    return [await fetchFxStatus(id, false, options)]
   }
 }
 
@@ -959,17 +1018,17 @@ export async function fetchFxConversationReplies(
  * Full thread: FxTwitter thread endpoint (author threads + reply chains), with a
  * parent-walk fallback when the endpoint returns only the requested status.
  */
-export async function fetchFxFullThread(id: string): Promise<FxTweet[]> {
-  const fromThread = await fetchFxThread(id)
+export async function fetchFxFullThread(id: string, options: FxPostReadOptions = {}): Promise<FxTweet[]> {
+  const fromThread = await fetchFxThread(id, options)
   if (fromThread.length > 1) {
     return fromThread
   }
 
-  const tweet = fromThread[0] ?? (await fetchFxStatus(id))
+  const tweet = fromThread[0] ?? (await fetchFxStatus(id, false, options))
   if (!getParentStatusId(tweet)) {
     return [tweet]
   }
 
-  const chain = await fetchFxConversationChain(id, tweet)
+  const chain = await fetchFxConversationChain(id, tweet, options)
   return chain.length > 0 ? chain : [tweet]
 }

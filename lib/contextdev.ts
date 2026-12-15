@@ -16,7 +16,7 @@ interface ContextDevMarkdownResponse {
   message?: string
 }
 
-export async function fetchContextDevStatus(handle: string, id: string): Promise<FxTweet> {
+export async function fetchContextDevStatus(handle: string, id: string, signal?: AbortSignal): Promise<FxTweet> {
   const apiKey = process.env.CONTEXT_DEV_API_KEY
   if (!apiKey) {
     throw new ConvertError(502, 'Context.dev fallback not configured.', 'contextdev_disabled')
@@ -28,6 +28,7 @@ export async function fetchContextDevStatus(handle: string, id: string): Promise
   url.searchParams.set('includeLinks', 'true')
   url.searchParams.set('includeImages', 'false')
 
+  const timeout = AbortSignal.timeout(CONTEXT_DEV_TIMEOUT_MS)
   let response: Response
   try {
     response = await providerFetch('contextdev', url, {
@@ -36,9 +37,10 @@ export async function fetchContextDevStatus(handle: string, id: string): Promise
         Authorization: `Bearer ${apiKey}`,
         'User-Agent': UA,
       },
-      signal: AbortSignal.timeout(CONTEXT_DEV_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch {
+    if (signal?.aborted) throw signal.reason
     throw new ConvertError(502, 'Failed to reach Context.dev API.', 'contextdev_network')
   }
 
@@ -46,6 +48,7 @@ export async function fetchContextDevStatus(handle: string, id: string): Promise
   try {
     payload = (await response.json()) as ContextDevMarkdownResponse
   } catch {
+    if (signal?.aborted) throw signal.reason
     throw new ConvertError(502, 'Context.dev returned an invalid response.', 'contextdev_invalid')
   }
 
