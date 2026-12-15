@@ -196,27 +196,44 @@ async function fetchStatusWithFallback(
   let lastError: unknown
   let lastSource: FetchSource = 'fxtwitter'
   const checkedQuotes = new Set([id])
-  const enrichQuote = async (post: PostCandidate): Promise<PostCandidate> => {
+  const enrichQuote = async (post: PostCandidate, remainingAfter: number): Promise<PostCandidate> => {
     const quoteId = expectedQuoteId(post)
     if (!quoteId || deadline.signal.aborted || deadline.remainingMs() <= 0) return post
     let quote = matchesStatus(post.quote, quoteId) ? post.quote : undefined
     if ((!quote || postGaps(quote).length) && !checkedQuotes.has(quoteId) && checkedQuotes.size < 4) {
       checkedQuotes.add(quoteId)
-      const direct = await raceWithSignal(
-        Promise.resolve(fetchFxStatus(quoteId, false, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs })),
-        deadline.signal,
-      ).catch(() => undefined)
+      const quoteController = new AbortController()
+      let quoteTimer: ReturnType<typeof setTimeout> | undefined
+      let quoteMs: number | undefined
+      if (remainingAfter > 0) {
+        quoteMs = Math.max(1, Math.floor(deadline.remainingMs() / (remainingAfter + 1)))
+        quoteTimer = setTimeout(() => quoteController.abort(DEADLINE_EXCEEDED), quoteMs)
+      }
+      const quoteSignal = quoteTimer ? AbortSignal.any([deadline.signal, quoteController.signal]) : deadline.signal
+      let direct: FxTweet | undefined
+      try {
+        direct = await raceWithSignal(
+          Promise.resolve(fetchFxStatus(quoteId, false, {
+            signal: quoteSignal,
+            timeoutMs: fxAttemptTimeoutMs,
+            ...(quoteMs !== undefined ? { budgetMs: quoteMs } : {}),
+          })),
+          quoteSignal,
+        ).catch(() => undefined)
+      } finally {
+        if (quoteTimer) clearTimeout(quoteTimer)
+      }
       if (matchesStatus(direct, quoteId)) {
         const candidate = normalizePostText(direct)
         quote = quote ? fillPostGaps(quote, candidate) : candidate
       }
     }
-    if (quote && postGaps(quote).length) quote = await enrichQuote(quote)
+    if (quote && postGaps(quote).length) quote = await enrichQuote(quote, remainingAfter)
     return quote !== post.quote ? { ...post, quoted_status_id_str: quoteId, quote } : post
   }
 
   try {
-    if (best) best = await enrichQuote(best)
+    if (best) best = await enrichQuote(best, attempts.length)
     for (let index = 0; index < attempts.length; index += 1) {
       if (best && !postGaps(best).length) break
       const { provider, run } = attempts[index]
@@ -247,7 +264,7 @@ async function fetchStatusWithFallback(
           trackFallback(lastSource, provider, !lastError || (lastError instanceof ConvertError && lastError.code?.endsWith('_empty')) ? 'primary_empty' : 'primary_error')
         }
         if (!best) source = provider
-        best = await enrichQuote(improved)
+        best = await enrichQuote(improved, attempts.length - index - 1)
       } catch (error) {
         // An out-of-credits skip says nothing about the post; keep the real failure.
         if (error instanceof ConvertError && error.code === 'firecrawl_unavailable') continue
@@ -287,7 +304,7 @@ async function fetchStatusWithFallback(
         const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, id))
         if (focal) {
           const improved = best ? fillPostGaps(best, focal) : focal
-          const enriched = await enrichQuote(improved)
+          const enriched = await enrichQuote(improved, attempts.length - index - 1)
           if (!best || (enriched !== best && !postGaps(enriched).length)) source = 'fxtwitter'
           best = enriched
         }
