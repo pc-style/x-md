@@ -119,8 +119,24 @@ function mergeMedia(base: FxMedia | undefined, candidate: FxMedia | undefined): 
 
 function isTextExtension(preview: string | undefined, full: string | undefined): boolean {
   if (!preview?.trim()) return !!full?.trim()
+  if (!full) return false
   const prefix = preview.trim().replace(/(?:…|\.\.\.|\s(?:Show|Read) more)(?:\s+https?:\/\/\S+)?$/i, '').trimEnd()
-  return !!full && full.length > prefix.length && full.startsWith(prefix)
+  if (full.startsWith(prefix)) return !!full.slice(prefix.length).trim()
+
+  const shortened = /https?:\/\/t\.co\/[a-z0-9]+/gi
+  if (!prefix.replace(shortened, '').trim()) return false
+  let remaining = full
+  let cursor = 0
+  for (const link of prefix.matchAll(shortened)) {
+    const literal = prefix.slice(cursor, link.index)
+    if (!remaining.startsWith(literal)) return false
+    const expanded = remaining.slice(literal.length).match(/^https?:\/\/\S+/i)
+    if (!expanded) return false
+    remaining = remaining.slice(literal.length + expanded[0].length)
+    cursor = link.index + link[0].length
+  }
+  const tail = prefix.slice(cursor)
+  return remaining.startsWith(tail) && !!remaining.slice(tail.length).trim()
 }
 
 export function fillPostGaps(base: PostCandidate, candidate: PostCandidate): PostCandidate {

@@ -277,6 +277,18 @@ describe('fetchPosts provider fallbacks', () => {
     expect(fetchSyndicationStatus).not.toHaveBeenCalled()
   })
 
+  test('uses complete Fx text when it expands a shortened URL in the syndication preview', async () => {
+    vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'FX status down'))
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({
+      id: '123', truncated: true, text: 'See https://t.co/abc for details…',
+    } as PostCandidate)
+    const text = 'See https://example.com/a/long/path for details and the remaining full post.'
+    vi.mocked(fetchFxThread).mockResolvedValue([{ id: '123', text }])
+    const result = await fetchPosts('alice', '123', 'off')
+    expect(result.tweets[0].text).toBe(text)
+    expect(result.gaps).toBeUndefined()
+  })
+
   test('fills a syndication article preview from the richer thread endpoint', async () => {
     const blocks = [{ text: 'Opening paragraph' }, { text: 'The missing paragraphs' }]
     vi.mocked(fetchFxStatus).mockRejectedValue(new ConvertError(502, 'FX status down'))
