@@ -37,7 +37,8 @@ vi.mock('./xsearch.js', () => ({
   searchXUsers: vi.fn(),
 }))
 
-vi.mock('./fxtwitter.js', () => ({
+vi.mock('./fxtwitter.js', async original => ({
+  ...await original<typeof import('./fxtwitter.js')>(),
   FX_BASES: ['https://api.fxtwitter.com'],
   fetchFxProfile: vi.fn(),
   fetchFxProfileStatuses: vi.fn(),
@@ -50,11 +51,11 @@ import { browse, browseResponse, isOriginalPost, resetSearchBreaker } from './br
 import { decodeTimelineCursor, snowflakeTime } from './fx-cursor.js'
 import { waitUntil } from '@vercel/functions'
 import { buildCacheKey, vercelCacheControlHeader, withCache } from './cache.js'
-import { ConvertError } from './errors.js'
+import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import { firecrawlSearchConfigured, searchFirecrawlStatuses } from './firecrawl.js'
 import { rateLimit } from './ratelimit.js'
 import { searchXStatuses, searchXUsers, xsearchConfigured } from './xsearch.js'
-import { fetchFxConnections, fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
+import { FxAccountMissingError, fetchFxConnections, fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
 
 const realCache = await vi.importActual<typeof import('./cache.js')>('./cache.js')
 const post = { id: '1', text: 'hello', url: 'https://x.com/ada/status/1', author: { screen_name: 'ada' } }
@@ -79,6 +80,19 @@ describe('browse', () => {
     expect(result.markdown).toContain('[Source](https://x.com/ada/status/1)')
     expect(result.markdown).toContain('cursor=profile%3Anext')
     expect(result.markdown).toContain('page=2')
+  })
+
+  test('matching timeline authors resolve ambiguous profile misses but never override a suspension', async () => {
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [
+      { id: '1', author: { screen_name: 'bob' }, reposted_by: { screen_name: 'ada' } },
+      { id: '2', author: { screen_name: 'Ada', id: '42' } },
+    ] })
+    vi.mocked(fetchFxProfile).mockRejectedValue(new FxAccountMissingError('inferred'))
+    const input = { resource: 'profile', handle: 'ada', with_reposts: true, nocache: true }
+    await expect(browse(input)).resolves.toMatchObject({ profile: { screen_name: 'Ada', id: '42' } })
+    await expect(browse({ ...input, limit: 1 })).rejects.toMatchObject({ status: 404 })
+    vi.mocked(fetchFxProfile).mockRejectedValueOnce(new FxAccountMissingError('explicit'))
+    await expect(browse(input)).rejects.toMatchObject({ status: 404 })
   })
 
   test('a missing account is a 404 even when its timeline fails first', async () => {
@@ -208,6 +222,22 @@ test('provider filtering identifies replies and reposts', () => {
 
 describe('search fallback', () => {
   const outage = new ConvertError(503, 'down', 'search_unavailable')
+
+  test('only shared exhaustion permits snippets, preserving the 429 if no results are available', async () => {
+    const shared = new SharedSearchCapacityError(429, 'pool full', 'rate_limited', 42, 'account-ip')
+    const personal = new ConvertError(429, 'quota reached', 'rate_limited', 42, 'account-ip')
+    vi.mocked(xsearchConfigured).mockReturnValue(true)
+    vi.mocked(searchFxStatuses).mockResolvedValue({ results: [], noTimeline: true })
+    vi.mocked(searchXStatuses).mockRejectedValueOnce(personal).mockRejectedValue(shared)
+    vi.mocked(searchFirecrawlStatuses).mockResolvedValueOnce([]).mockResolvedValue([post])
+    const input = { resource: 'search', q: 'hello', nocache: true }
+    await expect(browse(input)).rejects.toBe(personal)
+    await expect(browse({ ...input, require_live: true })).rejects.toBe(shared)
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
+    await expect(browse(input)).rejects.toBe(shared)
+    await expect(browse(input)).resolves.toMatchObject({ source: 'firecrawl', degraded: true, posts: [post] })
+    vi.mocked(xsearchConfigured).mockReturnValue(false)
+  })
 
   test('serves Firecrawl snippets as a degraded result when live search is down', async () => {
     vi.mocked(searchFxStatuses).mockRejectedValue(outage)
@@ -622,12 +652,12 @@ describe('profile pages', () => {
     expect(all.posts?.map((p) => p.id?.slice(-1))).toEqual(['1', '2', '3'])
     expect(all.markdown).toContain('with_replies=true')
     expect(all.markdown).toContain('with_reposts=true')
-    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { withReplies: true, retries: 2 })
+    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { browse: true, withReplies: true, retries: 2 })
     const replies = await browse({ resource: 'profile', handle: 'ada', with_replies: 'true', nocache: true })
     expect(replies.posts?.map((p) => p.id?.slice(-1))).toEqual(['1', '2'])
     const originals = await browse({ resource: 'profile', handle: 'ada', nocache: true })
     expect(originals.posts?.map((p) => p.id?.slice(-1))).toEqual(['1'])
-    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { withReplies: false, retries: 2 })
+    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', REAL, 100, { browse: true, withReplies: true, retries: 2 })
   })
 
   test('assembles up to 100 posts from several upstream pages and cuts exactly at the limit', async () => {

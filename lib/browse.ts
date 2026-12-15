@@ -1,6 +1,6 @@
 import type { CacheStatus } from './cache.js'
 import { cacheControlHeader, vercelCacheControlHeader } from './cache.js'
-import { ConvertError } from './errors.js'
+import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import { kv } from './kv.js'
 import { SEARCH_IP, SEARCH_KEY, searchIpKey, searchKeyKey } from './quotas.js'
 import { rateLimit } from './ratelimit.js'
@@ -323,8 +323,10 @@ async function collectProfilePosts(
   const position = raw ? splitOffset(raw) : undefined
   const list = await collectList(page, position ? { cursor: position.raw, offset: position.offset } : undefined, limit,
     async next => {
-      const result = await shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '', withReplies]), nocache,
-        () => fetchFxProfileStatuses(handle, next, 100, { withReplies, retries: 2 }))
+      // The originals-only upstream can fail even while the mixed timeline works.
+      // Filter locally so every page and offset comes from the same timeline.
+      const result = await shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '']), nocache,
+        () => fetchFxProfileStatuses(handle, next, 100, { browse: true, withReplies: true, retries: 2 }))
       return { ...result, results: result.results.filter(keep) }
     }, PROFILE_MAX_UPSTREAM_PAGES)
   const next = joinOffset(list.next)
@@ -488,7 +490,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         if (isFallback && !(fxNoTimeline && list.results.length === 0)) trackFallback('fxtwitter', provider.source, outage ? 'primary_error' : 'primary_unavailable')
         return { resource, posts: list.results, query: typed, feed, page, limit: provider.limit, nextCursor: tagCursor(provider.source, list.next), warnings: list.warnings, source: provider.source }
       } catch (error) {
-        if (!(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
+        if (!(error instanceof ConvertError)) throw error
+        if (error.code !== 'search_unavailable' && !(error instanceof SharedSearchCapacityError)) throw error
         if (provider.source === 'fxtwitter' && error !== fxNoTimeline) await tripSearchBreaker()
         outage = error
       }
@@ -500,11 +503,13 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     if (firecrawl?.firecrawlSearchConfigured()) {
       try {
         const posts = await firecrawl.searchFirecrawlStatuses(query, feed, limit)
+        if (outage instanceof SharedSearchCapacityError && !posts.length) throw outage
         if (fxNoTimeline && posts.length === 0) return { resource, posts, query: typed, feed, page, limit, source: 'fxtwitter' }
         if (fxNoTimeline) await tripSearchBreaker()
         trackFallback(xsearchConfigured() ? 'xsearch' : 'fxtwitter', 'firecrawl', outage ? 'primary_error' : 'primary_unavailable')
         return { resource, posts, query: typed, feed, page, limit, source: 'firecrawl', degraded: true }
       } catch (error) {
+        if (outage instanceof SharedSearchCapacityError && error instanceof ConvertError) throw outage
         // Out of credits: answer as if the web index were not configured.
         if (!(error instanceof ConvertError && error.code === 'firecrawl_unavailable')) throw error
       }
@@ -531,9 +536,18 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     const listLookup = input.include_posts === false || input.include_posts === 'false' || input.include_posts === '0'
       ? Promise.resolve({ results: [] } as FxListResponse<FxTweet>)
       : collectProfilePosts(handle, page, input.cursor ?? (until ? cursorAt(until) : undefined), limit, withReplies, withReposts, truthy(input.nocache))
-    // The profile decides a missing account; a timeline failure alone only ever says "retry".
+    // Even two deployments can miss the same profile while serving its posts.
+    // An explicit suspension or deletion still wins over stale timeline data.
     void listLookup.catch(() => {})
-    const profile = await profileLookup
+    const profile = await profileLookup.catch(async error => {
+      const { FxAccountMissingError } = await import('./fxtwitter.js')
+      if (!(error instanceof FxAccountMissingError && error.evidence === 'inferred') &&
+          !(error instanceof ConvertError && error.code === 'upstream_unavailable')) throw error
+      const timeline = await listLookup.catch(() => undefined)
+      const author = timeline?.results.find(post => post.author?.screen_name?.toLowerCase() === handle.toLowerCase())?.author
+      if (!author || author.protected) throw error
+      return author
+    })
     const list = await listLookup
     return { resource, profile, posts: list.results, handle, page, limit, nextCursor: list.cursor?.bottom, with_replies: withReplies, with_reposts: withReposts, source: 'fxtwitter' as const }
   }

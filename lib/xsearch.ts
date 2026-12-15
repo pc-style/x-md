@@ -16,7 +16,7 @@ function twitterScraper(): Promise<typeof import('@the-convocation/twitter-scrap
   if (!twitterScraperModule) twitterScraperModule = import('@the-convocation/twitter-scraper')
   return twitterScraperModule
 }
-import { ConvertError } from './errors.js'
+import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import type { FxAuthor, FxListResponse, FxTweet } from './fxtwitter.js'
 import { poolSnapshot, resetPool, type PoolSnapshot } from './pool.js'
 import { ACCOUNT_IP, ACCOUNT_KEY_NAME, ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
@@ -304,7 +304,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       trackRateLimit('global', ACCOUNT_IP.name)
       await refundRateLimit(ipKey, ACCOUNT_WINDOW_SEC, fair.bucket)
       // Reported against the caller's own per-IP policy: the shared pool's level is fleet health, not a personal quota.
-      throw new ConvertError(429, 'Public search capacity is used up for this window. Retry after it resets.', 'rate_limited', shared.retryAfter, ACCOUNT_IP.name)
+      throw new SharedSearchCapacityError(429, 'Public search capacity is used up for this window. Retry after it resets.', 'rate_limited', shared.retryAfter, ACCOUNT_IP.name)
     }
   } else if (caller?.kind === 'key') {
     // Refund rejected attempts: they must not count as pool usage in the snapshot.

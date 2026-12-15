@@ -11,6 +11,9 @@ import { ConvertError, ParentContextThrottleError } from './errors.js'
 const configuredFxBases = (process.env.FXTWITTER_BASE_URL ?? '')
   .split(',').map((base) => base.trim().replace(/\/+$/, '')).filter(Boolean)
 export const FX_BASES: readonly string[] = configuredFxBases.length > 0 ? configuredFxBases : ['https://api.fxtwitter.com']
+// Keep the standby out of normal rotation, search queries and bulk import capacity.
+const standby = process.env.FXTWITTER_BROWSE_FALLBACK?.trim().replace(/\/+$/, '')
+const browseFallback = standby && !FX_BASES.includes(standby) ? standby : undefined
 const coolUntil = new Map<string, number>()
 let rotation = 0
 
@@ -28,7 +31,7 @@ export function pickFxBase(): string {
 }
 
 /** The next base that is neither cooling down nor in `avoid`; nothing when every other base is cooling. */
-function pickFxBaseAvoiding(avoid: readonly string[]): string | undefined {
+function pickFxBaseAvoiding(avoid: readonly string[], fallback?: string): string | undefined {
   const now = Date.now()
   for (let i = 0; i < FX_BASES.length; i += 1) {
     const base = FX_BASES[(rotation + i) % FX_BASES.length]
@@ -37,6 +40,7 @@ function pickFxBaseAvoiding(avoid: readonly string[]): string | undefined {
       return base
     }
   }
+  if (fallback && !avoid.includes(fallback) && (coolUntil.get(fallback) ?? 0) <= now) return fallback
   return undefined
 }
 
@@ -309,7 +313,9 @@ async function fxFetchJson<T>(path: string, signal?: AbortSignal, base = pickFxB
   }
   // A self-hosted instance whose accounts are exhausted answers 5xx rather than
   // 429; in a pool that base sits out briefly and the page moves to the next one.
-  if (response.status >= 500 && FX_BASES.length > 1) {
+  // Search has its own breaker. A search-only outage must not disable profile reads.
+  const searchOnly = path.startsWith('2/search?') && !response.headers.has('retry-after')
+  if (response.status >= 500 && FX_BASES.length > 1 && !searchOnly) {
     coolUntil.set(base, Math.max(coolUntil.get(base) ?? 0, Date.now() + Math.max(FX_UPSTREAM_ERROR_COOLDOWN_MS, (retryAfterSeconds(response.headers.get('retry-after')) ?? 0) * 1000)))
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_rate_limited', 0)
   }
@@ -399,13 +405,16 @@ export function isFxBaseFailure(error: unknown): boolean {
  */
 export function confirmedProfileMiss(errors: readonly unknown[]): ConvertError | undefined {
   const bases = new Set(errors.flatMap((error) => error instanceof FxProfileMissError ? [error.base] : []))
-  return bases.size > 1 ? new FxAccountMissingError() : undefined
+  return bases.size > 1 ? new FxAccountMissingError('inferred') : undefined
 }
 
 /** A 404 for an account X confirmed missing, or that two bases agree is missing. */
-class FxAccountMissingError extends ConvertError {
-  constructor() {
+export class FxAccountMissingError extends ConvertError {
+  readonly evidence: 'explicit' | 'inferred'
+
+  constructor(evidence: 'explicit' | 'inferred' = 'explicit') {
     super(404, 'The X account is missing or unavailable. It may be suspended, renamed, protected, or never have existed.', 'not_found')
+    this.evidence = evidence
   }
 }
 
@@ -439,8 +448,8 @@ export async function fetchFxProfile(handle: string, signal?: AbortSignal, retry
       errors.push(error)
       const missing = confirmedProfileMiss(errors)
       if (missing) throw missing
-      if (!retry || tried.length >= FX_PROFILE_TRIES || !isFxBaseFailure(error)) throw error
-      const other = pickFxBaseAvoiding(tried)
+      if (!retry || tried.length >= FX_PROFILE_TRIES || !isBrowseFailure(error)) throw error
+      const other = pickFxBaseAvoiding(tried, browseFallback)
       if (other) base = other
       else if (tried.length === 1 && isFxProfileMiss(error)) await abortableDelay(250, signal)
       else throw error
@@ -449,6 +458,8 @@ export async function fetchFxProfile(handle: string, signal?: AbortSignal, retry
 }
 
 export interface FxProfileStatusesOptions {
+  /** Interactive profile reads may use the standby. Bulk walks stay on the main pool. */
+  browse?: boolean
   /** Include the account's replies (X's "Tweets & replies" timeline). Default false. */
   withReplies?: boolean
   /**
@@ -502,6 +513,7 @@ export async function fetchFxProfileStatuses(
   const query = encodeQuery({ cursor, count, with_replies: options.withReplies ? 'true' : 'false' })
   const path = `2/profile/${encodeURIComponent(handle)}/statuses?${query}`
   const attempts = 1 + Math.max(0, options.retries ?? 0)
+  const fallback = options.browse ? browseFallback : undefined
   const gate = options.gate ?? ((request) => request())
   const signal = options.signal
   signal?.throwIfAborted()
@@ -515,22 +527,31 @@ export async function fetchFxProfileStatuses(
   // it would only add to the load that base is shedding.
   const copy = async (extra: boolean): Promise<Outcome> => {
     let best: FxListResponse<FxTweet> = { results: [] }
+    const missed: string[] = []
     let throttled = 0
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       if (won || (extra && (firstEnded || !FX_BASES.some((base) => (coolUntil.get(base) ?? 0) <= Date.now())))) return { kind: 'stopped' }
       let data: Partial<FxListResponse<FxTweet>> | undefined
+      let base: string | undefined
       try {
         data = await gate(async () => {
           if (won) return undefined
+          base = pickFxBaseAvoiding(missed, fallback) ?? pickFxBase()
           requests += 1
-          return fxFetchJson<Partial<FxListResponse<FxTweet>>>(path, signal)
+          return fxFetchJson<Partial<FxListResponse<FxTweet>>>(path, signal, base)
         })
       } catch (error) {
         // FxTwitter intermittently answers NOT_FOUND for a valid timeline cursor.
         // This does not mean the profile or any post vanished: retry the same page.
+        if (fallback && base && isBrowseFailure(error) && attempt + 1 < attempts && !missed.includes(fallback) && base !== fallback) {
+          missed.push(base)
+          continue
+        }
         if (error instanceof ConvertError && error.code === 'not_found') {
+          if (base) missed.push(base)
+          if (attempt + 1 < attempts && (cursor || missed.length < FX_BASES.length + Number(!!fallback))) continue
+          if (best.results.length) return { kind: 'short', best }
           if (!cursor) return { kind: 'error', error: new ConvertError(503, 'X profile timeline could not be resolved upstream. Retry shortly.', 'upstream_unavailable', 30) }
-          if (attempt + 1 < attempts) continue
           return { kind: 'missed' }
         }
         // A throttled page is worth a short wait when the caller asked for retries;
@@ -627,6 +648,11 @@ export async function searchFxStatuses(
  */
 export const FX_CONNECTIONS_HEDGE_MS = 800
 
+function isBrowseFailure(error: unknown): boolean {
+  return isFxBaseFailure(error) || (!!browseFallback && error instanceof ConvertError &&
+    (error.code === 'upstream_unavailable' || error.code === 'upstream_rate_limited'))
+}
+
 /**
  * Run `attempt` on the next base and, if it has not answered after `delayMs`,
  * run it again on another base that is not cooling down. The first fulfilment
@@ -641,7 +667,7 @@ export const FX_CONNECTIONS_HEDGE_MS = 800
  */
 async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number): Promise<T> {
   const first = pickFxBase()
-  if (FX_BASES.length < 2) return attempt(first)
+  if (FX_BASES.length < 2 && !browseFallback) return attempt(first)
   return new Promise<T>((resolve, reject) => {
     const failures: unknown[] = []
     let started = 0
@@ -651,7 +677,7 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
     const hedge = () => {
       timer = undefined
       if (asked.length >= FX_PROFILE_TRIES) return
-      const other = pickFxBaseAvoiding(asked)
+      const other = pickFxBaseAvoiding(asked, browseFallback)
       if (other) {
         asked.push(other)
         run(other)
@@ -672,9 +698,9 @@ async function hedged<T>(attempt: (base: string) => Promise<T>, delayMs: number)
           if (timer) {
             clearTimeout(timer)
             // The first base failed in a way another base may not: ask it now.
-            if (isFxBaseFailure(error)) hedge()
+            if (isBrowseFailure(error)) hedge()
             else timer = undefined
-          } else if (failures.length === started && isFxBaseFailure(error) && !confirmedProfileMiss(failures)) {
+          } else if (failures.length === started && isBrowseFailure(error) && !confirmedProfileMiss(failures)) {
             // Every base asked so far failed on its own account: try one more.
             hedge()
           }
@@ -784,10 +810,18 @@ export async function fetchFxConversationReplies(
   signal?: AbortSignal,
 ): Promise<FxTweet[]> {
   const query = encodeQuery({ ranking_mode: rankingMode })
-  const data = await fxFetchJson<FxConversationResponse>(
-    `2/conversation/${encodeURIComponent(id)}?${query}`,
-    signal,
-  )
+  const path = `2/conversation/${encodeURIComponent(id)}?${query}`
+  const first = pickFxBase()
+  let data: FxConversationResponse
+  try {
+    data = await fxFetchJson<FxConversationResponse>(path, signal, first)
+  } catch (error) {
+    // A deployment can report every conversation missing during a session outage.
+    if (signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
+    const other = pickFxBaseAvoiding([first], browseFallback)
+    if (!other) throw error
+    data = await fxFetchJson<FxConversationResponse>(path, signal, other)
+  }
   const results = (data.replies ?? data.results ?? data.tweets ?? data.conversation ?? [])
     .map(normalizeTweet)
     .filter((tweet) => getParentStatusId(tweet) === id)

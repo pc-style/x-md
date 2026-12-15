@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 // Two bases: the smallest pool that can hedge, and the one where the rotation
 // comes straight back to the base already asked once the other is cooling.
 process.env.FXTWITTER_BASE_URL = 'https://fx-a.example,https://fx-b.example'
-const { FX_CONNECTIONS_HEDGE_MS, fetchFxConnections, resetFxPool } = await import('./fxtwitter.js')
+const { FX_CONNECTIONS_HEDGE_MS, fetchFxConnections, fetchFxConversationReplies, fetchFxProfileStatuses, resetFxPool, searchFxStatuses } = await import('./fxtwitter.js')
 
 const users = (prefix: string) => ({ code: 200, results: Array.from({ length: 3 }, (_, i) => ({ screen_name: `${prefix}${i + 1}` })), cursor: { bottom: 'next' } })
 const slowResponse = (body: unknown, delayMs: number) => new Promise<Response>((resolve) => {
@@ -14,6 +14,36 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   resetFxPool()
+})
+
+test('an ambiguous conversation miss tries the other base, but a private post does not', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 404 }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ replies: [{ id: '21', replying_to: { status: '20' } }] }))
+    .mockResolvedValueOnce(Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 }))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(fetchFxConversationReplies('20')).resolves.toMatchObject([{ id: '21' }])
+  await expect(fetchFxConversationReplies('22')).rejects.toMatchObject({ code: 'private_tweet' })
+  expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual(['fx-a.example', 'fx-b.example', 'fx-a.example'])
+})
+
+test('a search outage leaves the same base available for profile reads', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 503 }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ code: 404 }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json(users('ada')))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(searchFxStatuses('example', 'latest')).rejects.toMatchObject({ code: 'search_unavailable' })
+  expect((await fetchFxConnections('ada', 'followers')).results).toHaveLength(3)
+  expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual(['fx-a.example', 'fx-b.example', 'fx-a.example'])
+})
+
+test('a first-page miss can recover a short timeline without losing it to another miss', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new URL(url).host === 'fx-a.example'
+    ? Response.json({ code: 404 }, { status: 404 })
+    : Response.json({ results: [{ id: '21' }] })))
+  const result = await fetchFxProfileStatuses('ada', undefined, 100, { retries: 2 })
+  expect(result.results).toMatchObject([{ id: '21' }])
 })
 
 test('with the other base cooling down, a slow page is waited out rather than asked twice of the same base', async () => {
