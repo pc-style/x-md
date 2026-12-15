@@ -12,7 +12,7 @@ import { clientIp } from '../lib/ratelimit.js'
 import { callerHeaders, keyRequirementFailure, resolveCaller } from '../lib/apiauth.js'
 
 async function handler(req: VercelRequest, res: VercelResponse) {
-  trackRequest(req, res, 'convert')
+  const identity = trackRequest(req, res, 'convert')
   setCorsHeaders(res)
   const caller = { ip: clientIp(req.headers) }
   const param = (key: string): string | undefined => (typeof req.query[key] === 'string' ? req.query[key] : undefined)
@@ -111,6 +111,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     // Unfurlers never send credentials, so a request presenting any Authorization
     // header that is not a valid key is an API caller and gets no exemption.
     const resolved = await resolveCaller(req.headers)
+    if (resolved.status === 'valid' && resolved.caller.kind === 'key') identity.keyId = resolved.caller.id
     for (const [key, value] of Object.entries(callerHeaders(resolved))) res.setHeader(key, value)
     // A presented key that does not verify is refused, as on every other read
     // route, rather than silently served as anonymous.

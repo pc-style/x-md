@@ -507,25 +507,31 @@ describe('the HTTP transport', () => {
     })
     try {
       browseMock.mockResolvedValueOnce(profileResult).mockRejectedValueOnce(new ConvertError(503, 'private-error', 'upstream_error'))
+        .mockRejectedValueOnce(new ConvertError(429, 'private-quota', 'rate_limited', 30, 'search-ip'))
       for (const [name, args] of [
         ['x_md_get_profile', { handle: 'privateuser' }], ['x_md_get_profile', { handle: 'privateuser' }],
-        ['x_md_get_profile', {}], ['private-tool', {}],
+        ['x_md_get_profile', {}], ['private-tool', {}], ['x_md_search_posts', { q: 'private-query' }],
       ]) {
         const held = await call('POST', { accept: 'application/json', body: {
           jsonrpc: '2.0', id: 'private-id', method: 'tools/call', params: { name, arguments: args },
         } })
+        if (name === 'x_md_search_posts') {
+          expect(held.res.statusCode).toBe(200)
+          expect(JSON.parse(held.body()).result.isError).toBe(true)
+        }
         ;(held.res as unknown as ServerResponse).emit('finish')
       }
       const calls = sent.filter(e => e.event === '$mcp_tool_call')
-      expect(calls.map(e => e.properties.$mcp_is_error)).toEqual([false, true, true])
-      expect(calls.map(e => e.properties.$mcp_error_type)).toEqual([undefined, 'Error', 'validation'])
-      expect(new Set(calls.map(e => e.distinct_id)).size).toBe(3)
+      expect(calls.map(e => e.properties.$mcp_is_error)).toEqual([false, true, true, true])
+      expect(calls.map(e => e.properties.$mcp_error_type)).toEqual([undefined, 'Error', 'validation', 'rate_limited'])
+      expect(calls.map(e => e.properties.$mcp_tool_name)).toEqual([...Array(3).fill('x_md_get_profile'), 'x_md_search_posts'])
+      expect(new Set(calls.map(e => e.distinct_id)).size).toBe(4)
       for (const event of calls) {
         expect(event.distinct_id).toMatch(/^ses_[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/)
         expect(event.properties).not.toHaveProperty('$mcp_error_message')
         expect(event.properties).toMatchObject({ $session_id: event.distinct_id, $mcp_source: 'posthog_mcp_analytics',
           $mcp_server_version: MCP_SERVER_VERSION, $mcp_protocol_version: MCP_LATEST_LEGACY_PROTOCOL,
-          $mcp_server_name: MCP_SERVER_NAME, $mcp_tool_name: 'x_md_get_profile', $mcp_duration_ms: expect.any(Number), $process_person_profile: false })
+          $mcp_server_name: MCP_SERVER_NAME, $mcp_duration_ms: expect.any(Number), $process_person_profile: false })
       }
       expect(JSON.stringify(sent)).not.toMatch(/private|pcstyle53/)
     } finally {

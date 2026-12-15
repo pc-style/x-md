@@ -88,6 +88,16 @@ test.each([['fxtwitter', 'full'], ['syndication', 'degraded']] as const)(
   },
 )
 
+test('a verified conversion uses the key pseudonym rather than a public caller ID', async () => {
+  vi.mocked(resolveCaller).mockResolvedValueOnce({ caller: { kind: 'key', id: 'private-key-id', limit: 100 }, status: 'valid', ip: '192.0.2.1' })
+  await convert({ url: postUrl }, { authorization: 'Bearer private-token' })
+  const events = send.mock.calls.flatMap(([, options]) => JSON.parse(options.body).batch)
+  const completed = events.find(event => event.event === 'request_completed')
+  expect(completed.distinct_id).toMatch(/^key:[0-9a-f]{64}$/)
+  expect(completed.properties).toMatchObject({ access: 'key', caller_id: completed.distinct_id })
+  expect(JSON.stringify(events)).not.toMatch(/private-key-id|private-token|192\.0\.2\.1/)
+})
+
 test('reports a bypassed HEAD and a disconnected response without duplicating events', async () => {
   const query = { url: postUrl, nocache: '1' }
   expect(await convert(query, {}, 'HEAD')).toEqual([
