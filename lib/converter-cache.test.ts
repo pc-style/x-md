@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { resetMemoryCache } from './cache.js'
-import { convertTweet, type ConvertInput } from './converter.js'
+import { convertTweet, markdownResponse, type ConvertInput } from './converter.js'
+import { embedResponse } from './embed.js'
 import { fetchPosts } from './tweet-fetch.js'
 
 vi.mock('./tweet-fetch.js', () => ({ fetchPosts: vi.fn() }))
@@ -127,6 +128,32 @@ test('another representation cannot extend the source snapshot lifetime', async 
   expect(refreshed.fetchedAt).not.toBe(original.fetchedAt)
   expect(fetchPosts).toHaveBeenCalledTimes(2)
 })
+
+test.each(['syndication', 'contextdev', 'firecrawl'] as const)(
+  '%s expires after a minute and is replaced by a full snapshot with the configured TTL',
+  async (source) => {
+    vi.stubEnv('CACHE_TTL_SECONDS', '300')
+    vi.mocked(fetchPosts).mockResolvedValueOnce({ tweets: [tweets[2]], source })
+    const fallback = await read()
+    expect(fallback).toMatchObject({ source, cache: 'miss' })
+    expect(markdownResponse(fallback).headers['Vercel-CDN-Cache-Control']).toBe('public, s-maxage=60')
+    expect(embedResponse(fallback, { origin: 'https://x.com' }).headers['Vercel-CDN-Cache-Control']).toBe('public, s-maxage=60')
+
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(await read({ format: 'json' })).toMatchObject({ source, cache: 'hit' })
+    await vi.advanceTimersByTimeAsync(1)
+    const recovered = await read({ thread: '2' })
+    expect(recovered).toMatchObject({ source: 'fxtwitter', cache: 'miss', warnings: ['Thread truncated to 2 posts.'] })
+    expect(markdownResponse(recovered).headers['Vercel-CDN-Cache-Control']).toBe('public, s-maxage=300, stale-while-revalidate=86400')
+    expect(embedResponse(recovered, { origin: 'https://x.com' }).headers['Vercel-CDN-Cache-Control']).toBe('public, s-maxage=300, stale-while-revalidate=86400')
+
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(await read()).toMatchObject({ source: 'fxtwitter', cache: 'hit', postCount: 4 })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await read()).toMatchObject({ source: 'fxtwitter', cache: 'miss' })
+    expect(fetchPosts).toHaveBeenCalledTimes(3)
+  },
+)
 
 test.each([undefined, '2'])('malformed posts cannot poison a snapshot first requested with thread=%s', async (thread) => {
   vi.useRealTimers()

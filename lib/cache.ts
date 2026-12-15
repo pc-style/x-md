@@ -3,6 +3,7 @@ import { redisConfig, redisPipeline } from './redis.js'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { defaultCacheTtlSeconds } from './cache-policy.js'
 
 export type CacheStatus = 'hit' | 'miss' | 'bypass'
 
@@ -38,10 +39,7 @@ async function singleFlight<T>(pending: Map<string, Promise<unknown>>, key: stri
 }
 
 function ttlMs(): number {
-  const raw = process.env.CACHE_TTL_SECONDS ?? '3600'
-  const seconds = Number.parseInt(raw, 10)
-  if (!Number.isFinite(seconds) || seconds <= 0) return 3600_000
-  return seconds * 1000
+  return defaultCacheTtlSeconds() * 1000
 }
 
 function cacheDisabled(): boolean {
@@ -328,7 +326,7 @@ export function cacheControlHeader(): string {
 
 export function vercelCacheControlHeader(ttlSeconds?: number): string {
   if (ttlSeconds === undefined) {
-    return `public, s-maxage=${Math.floor(ttlMs() / 1000)}, stale-while-revalidate=86400`
+    return `public, s-maxage=${defaultCacheTtlSeconds()}, stale-while-revalidate=86400`
   }
   return `public, s-maxage=${ttlSeconds}, stale-while-revalidate=${ttlSeconds * 4}`
 }
