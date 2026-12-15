@@ -13,7 +13,7 @@ find_additional_modules = true
 rules = [{ type = "ESModule", globs = ["dist/origin.js"], fallthrough = false }]
 
 [build]
-command = "bunx wrangler@4.173.1 deploy --cwd workers/mirror --dry-run -c origin.toml --outdir dist"
+command = "bunx wrangler@4.173.1 deploy --cwd workers/mirror --dry-run -c origin.toml --outdir dist --name xmd-origin-build"
 
 [assets]
 directory = "../../dist"
