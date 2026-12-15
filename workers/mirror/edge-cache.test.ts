@@ -23,6 +23,9 @@ test('private mode bypasses a previously public edge entry before loading the AP
   try {
     vi.stubEnv('X_MD_REQUIRE_API_KEY', '0')
     expect(key(post)).toBeDefined()
+    vi.stubEnv('CACHE_DISABLED', 'true')
+    expect(key(post)).toBeUndefined()
+    vi.stubEnv('CACHE_DISABLED', 'false')
     vi.stubEnv('X_MD_REQUIRE_API_KEY', 'true')
     expect(key(post)).toBeUndefined()
   } finally {

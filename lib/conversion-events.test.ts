@@ -43,7 +43,7 @@ async function convert(
   query: Record<string, string>,
   headers: IncomingMessage['headers'] = {},
   method = 'GET',
-  terminal: 'finish' | 'close' = 'finish',
+  terminal: 'finish' | 'close' | 'disconnect' = 'finish',
 ) {
   send.mockClear()
   vi.mocked(waitUntil).mockClear()
@@ -58,6 +58,10 @@ async function convert(
   })
   vi.spyOn(res, 'end').mockImplementation(end)
   function end() {
+    if (terminal === 'disconnect') {
+      res.emit('close')
+      return res
+    }
     res.emit(terminal)
     res.emit(terminal === 'finish' ? 'close' : 'finish')
     return res
@@ -91,6 +95,16 @@ test('reports a bypassed HEAD and a disconnected response without duplicating ev
   ])
   expect(await convert(query, {}, 'GET', 'close')).toEqual([
     expect.objectContaining({ outcome: 'error', stage: 'complete', source: 'fxtwitter', status: null }),
+  ])
+})
+
+test('workerd close before finish counts once, while a disconnect remains an error', async () => {
+  vi.stubEnv('XMD_WORKER', '1')
+  expect(await convert({ url: postUrl }, {}, 'GET', 'close')).toEqual([
+    expect.objectContaining({ outcome: 'full', status: 200, origin_backend: 'cloudflare' }),
+  ])
+  expect(await convert({ url: postUrl }, {}, 'GET', 'disconnect')).toEqual([
+    expect.objectContaining({ outcome: 'error', status: null }),
   ])
 })
 

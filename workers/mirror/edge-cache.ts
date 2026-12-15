@@ -4,6 +4,7 @@ import { embedFlavor } from '../../lib/embed.js'
 const publicReads = new Set(['/api/convert', '/api/browse', '/api/index'])
 
 export function edgeKey(request: Request, target: URL): string | undefined {
+  if (process.env.CACHE_DISABLED === '1' || process.env.CACHE_DISABLED === 'true') return
   if (request.method !== 'GET' || !publicReads.has(target.pathname) || apiKeyRequired()) return
   const { headers } = request
   if (['authorization', 'cookie', 'range', 'if-none-match', 'if-modified-since'].some(h => headers.has(h))) return

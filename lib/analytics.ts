@@ -1,4 +1,4 @@
-import { SAMPLE_RATE, notedErrorCode, notedErrorType, requestBatch, serverEvent } from './server-events.js'
+import { SAMPLE_RATE, notedErrorCode, notedErrorType, onResponseEnd, requestBatch, serverEvent } from './server-events.js'
 import { createHmac } from 'node:crypto'
 import { clientIp } from './ratelimit.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -63,9 +63,7 @@ export function trackRequest(
   // Register before returning the response so Vercel keeps the send alive.
   // A disconnected request without a completed response isn't counted.
   waitUntil(new Promise<void>((resolve) => {
-    const onClose = () => { res.off('finish', onFinish); resolve() }
     const onFinish = () => {
-      res.off('close', onClose)
       const status = res.statusCode
       const auth = keyStatus()
       const access = auth === 'valid' ? 'key' : 'public'
@@ -89,8 +87,7 @@ export function trackRequest(
       }))
       void send(batch).finally(resolve)
     }
-    res.once('finish', onFinish)
-    res.once('close', onClose)
+    onResponseEnd(res, onFinish, resolve)
   }))
   return identity
 }

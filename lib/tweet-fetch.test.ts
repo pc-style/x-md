@@ -249,7 +249,7 @@ describe('fetchPosts provider fallbacks', () => {
     vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '123', text: 'requested post' })
     const result = await fetchPosts('alice', '123', 'full')
     expect(result).toEqual({ tweets: [{ id: '123', text: 'requested post', context: 'post' }], source: 'syndication' })
-    expect(fetchFxConversationReplies).not.toHaveBeenCalled()
+    expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
   })
 
   test('fails when neither provider proves the requested identity', async () => {

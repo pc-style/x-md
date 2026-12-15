@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import type { ServerResponse } from 'node:http'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { waitUntil } from '@vercel/functions'
 import { wantsJson } from './http.js'
@@ -115,6 +116,28 @@ export function trackMarkdownConversion(): MarkdownConversion {
   const state = context.getStore()
   if (state) state.markdownConversion = conversion
   return conversion
+}
+
+// workerd can emit close inside end() before finish. Give finish the rest of
+// this turn, without interpreting headersSent alone as successful delivery.
+export function onResponseEnd(res: ServerResponse, finish: () => void, abort: () => void): void {
+  let finished = false
+  const onFinish = () => {
+    finished = true
+    res.off('close', close)
+    finish()
+  }
+  const disconnect = () => {
+    if (finished) return
+    res.off('finish', onFinish)
+    abort()
+  }
+  const close = () => {
+    if (process.env.XMD_WORKER === '1') setTimeout(disconnect, 0)
+    else disconnect()
+  }
+  res.once('finish', onFinish)
+  res.once('close', close)
 }
 
 export function markdownConversionEvent(conversion: MarkdownConversion, status: number | null, viaCloudflare: boolean, edgeHit = false): ServerEvent {
@@ -299,12 +322,10 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
       }
       waitUntil(new Promise<void>(resolve => {
         const close = () => {
-          res.off('finish', finish)
           captureMarkdownConversion(state, req, null)
           void flush(state).then(() => resolve())
         }
         const finish = () => {
-          res.off('close', close)
           captureMarkdownConversion(state, req, res.statusCode)
           if (aggregate && resource) capture('batch_browse_called', { resource, format, result_count: state.resultCount, has_cursor: Boolean(param('cursor')) }, state)
           if (state.route === 'search') {
@@ -315,8 +336,7 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
           // After the other finish listeners, so trackRequest's events join this batch.
           queueMicrotask(() => void flush(state).then(() => resolve()))
         }
-        res.once('finish', finish)
-        res.once('close', close)
+        onResponseEnd(res, finish, close)
       }))
       return handler(req, res)
     })

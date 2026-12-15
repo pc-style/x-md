@@ -390,6 +390,7 @@ export function markdownResponse(result: ConvertSuccess, asJson = false, asHtml 
     Vary: 'Accept',
     'X-Converter': 'x-md',
     'X-Source': result.source,
+    ...(result.degraded && { 'X-Conversion-Degraded': 'true' }),
     'X-Post-Count': String(result.postCount),
     'X-Warnings': String(result.warnings.length),
     'X-Cache': result.cache.toUpperCase(),
