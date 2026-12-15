@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { IncomingMessage, ServerResponse } from 'node:http'
+import { resolve } from 'node:path'
 import { Socket } from 'node:net'
 import type { Connect, ViteDevServer } from 'vite'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -44,7 +46,7 @@ async function request(path: string, headers: Record<string, string> = {}) {
   })
   const passed = new Promise<void>((resolve) => { middleware()(req, res, () => resolve()) })
   await Promise.race([done, passed])
-  return { status: res.statusCode, header: (name: string) => res.getHeader(name), body }
+  return { status: res.statusCode, header: (name: string) => res.getHeader(name), body, url: req.url }
 }
 
 const POST = { posts: [{ id: '20', text: 'fixture', author: { screen_name: 'jack', name: 'jack' } }], body: 'fixture', warnings: [], canonicalUrl: 'https://x.com/jack/status/20', format: 'markdown' as const, postCount: 1, source: 'fxtwitter' as const, cache: 'miss' as const, compact: true }
@@ -52,7 +54,7 @@ const POST = { posts: [{ id: '20', text: 'fixture', author: { screen_name: 'jack
 /** The connect middleware the plugin installs on the dev server. */
 function middleware(): Connect.NextHandleFunction {
   let installed: Connect.NextHandleFunction | undefined
-  const server = { middlewares: { use: (fn: Connect.NextHandleFunction) => { installed = fn } } } as unknown as ViteDevServer
+  const server = { config: { publicDir: resolve(import.meta.dirname, '../public') }, middlewares: { use: (fn: Connect.NextHandleFunction) => { installed = fn } } } as unknown as ViteDevServer
   const configure = apiDevPlugin().configureServer as (server: ViteDevServer) => void
   configure(server)
   if (!installed) throw new Error('the plugin installed no middleware')
@@ -132,6 +134,59 @@ test.each(['/api/v1/profiles/jack/posts?index=true', '/jack/posts?index=true', '
   const response = await request(path, { accept: 'application/json', 'x-forwarded-for': '198.51.100.10' })
   expect(response.status).toBe(200)
   expect(JSON.parse(response.body)).toMatchObject({ handle: new URL(path, 'http://x').pathname.split('/').at(-2), archive: null })
+})
+
+test('dev serves every page vercel.json rewrites to an HTML file, not a profile of that name', async () => {
+  const { rewrites } = JSON.parse(readFileSync(resolve(import.meta.dirname, '../vercel.json'), 'utf8')) as { rewrites: { source: string; destination: string }[] }
+  // /docs is Blume's in dev; the next test covers it.
+  const pages = rewrites.filter((rule) => rule.destination.endsWith('.html') && rule.source !== '/docs')
+  expect(pages.map((rule) => rule.source)).toEqual(expect.arrayContaining(['/about', '/privacy', '/admin']))
+  for (const { source, destination } of pages) {
+    for (const path of [source, `${source}/`, `${source}?ref=footer`]) {
+      const response = await request(path, { accept: 'text/html' })
+      expect(response.url, path).toBe(destination + new URL(path, 'http://x').search)
+    }
+  }
+  expect(browse).not.toHaveBeenCalled()
+})
+
+test('profiles and post permalinks still convert next to the page routes', async () => {
+  vi.mocked(browse).mockResolvedValueOnce({ resource: 'profile', handle: 'jack', markdown: '# jack', cache: 'miss' } as never)
+  await request('/jack', { accept: 'text/markdown', 'x-forwarded-for': '198.51.100.12' })
+  expect(vi.mocked(browse).mock.calls[0]?.[0]).toMatchObject({ resource: 'profile', handle: 'jack' })
+
+  vi.mocked(convertTweet).mockResolvedValueOnce(POST as never)
+  const post = await request('/jack/status/20', { accept: 'text/markdown', 'x-forwarded-for': '198.51.100.12' })
+  expect(post.status).toBe(200)
+  expect(vi.mocked(convertTweet).mock.calls[0]?.[0]).toMatchObject({ handle: 'jack', id: '20' })
+})
+
+test('dev sends /docs to the Blume dev server, and says so when it is not running', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(null))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const page = await request('/docs/errors?x=1', { accept: 'text/html' })
+    expect(page.status).toBe(302)
+    expect(page.header('Location')).toBe('http://localhost:4321/docs/errors?x=1')
+    expect((await request('/docs')).header('Location')).toBe('http://localhost:4321/docs')
+    // A file committed under public/docs is the dev server's own.
+    expect((await request('/docs/llms.txt')).header('Location')).toBeUndefined()
+
+    // A proxy in front of a stopped Blume answers; a refused connection does not.
+    for (const failure of [Promise.resolve(new Response(null, { status: 503 })), Promise.reject(new TypeError('fetch failed'))]) {
+      failure.catch(() => undefined)
+      fetchMock.mockReturnValueOnce(failure)
+      const down = await request('/docs/posts')
+      expect(down.status).toBe(503)
+      expect(down.body).toContain('bun run docs:dev')
+    }
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  // A handle named docs is still a post, as in production.
+  vi.mocked(convertTweet).mockResolvedValueOnce(POST as never)
+  await request('/docs/status/20', { accept: 'text/markdown', 'x-forwarded-for': '198.51.100.13' })
+  expect(vi.mocked(convertTweet).mock.calls[0]?.[0]).toMatchObject({ handle: 'docs', id: '20' })
 })
 
 test('dev answers 406 when Accept refuses every representation of a post', async () => {
