@@ -54,7 +54,7 @@ const POST = { posts: [{ id: '20', text: 'fixture', author: { screen_name: 'jack
 /** The connect middleware the plugin installs on the dev server. */
 function middleware(): Connect.NextHandleFunction {
   let installed: Connect.NextHandleFunction | undefined
-  const server = { middlewares: { use: (fn: Connect.NextHandleFunction) => { installed = fn } } } as unknown as ViteDevServer
+  const server = { config: { publicDir: resolve(import.meta.dirname, '../public') }, middlewares: { use: (fn: Connect.NextHandleFunction) => { installed = fn } } } as unknown as ViteDevServer
   const configure = apiDevPlugin().configureServer as (server: ViteDevServer) => void
   configure(server)
   if (!installed) throw new Error('the plugin installed no middleware')
@@ -169,6 +169,8 @@ test('dev sends /docs to the Blume dev server, and says so when it is not runnin
     expect(page.status).toBe(302)
     expect(page.header('Location')).toBe('http://localhost:4321/docs/errors?x=1')
     expect((await request('/docs')).header('Location')).toBe('http://localhost:4321/docs')
+    // A file committed under public/docs is the dev server's own.
+    expect((await request('/docs/llms.txt')).header('Location')).toBeUndefined()
 
     // A proxy in front of a stopped Blume answers; a refused connection does not.
     for (const failure of [Promise.resolve(new Response(null, { status: 503 })), Promise.reject(new TypeError('fetch failed'))]) {
