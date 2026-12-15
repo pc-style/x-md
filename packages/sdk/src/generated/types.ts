@@ -282,6 +282,8 @@ export interface BrowseResponse {
   readonly source: 'fxtwitter' | 'xsearch' | 'firecrawl'
   /** True when live X search was unavailable and web-indexed snippets were served instead: ordering and coverage differ, text may be truncated, metrics are missing, and there is no cursor. */
   readonly degraded?: boolean
+  /** Original fetch time of expired search results served during an outage. Always less than an hour old. */
+  readonly staleAt?: string
   /** The rendered Markdown, identical to what `Accept: text/markdown` returns. */
   readonly markdown: string
   /** Whether the application cache served this response. */
@@ -669,7 +671,7 @@ export interface SearchPostsQuery {
   readonly full?: boolean
   /** Bypass the application cache and fetch from the upstream provider. Charged against the live-lookup quota. */
   readonly nocache?: boolean
-  /** Reject degraded web snippets with 503 instead of treating them as a mention timeline. */
+  /** Reject web snippets and expired cache entries. Fresh cached results are still eligible. */
   readonly requireLive?: boolean
 }
 

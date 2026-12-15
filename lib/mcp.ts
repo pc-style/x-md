@@ -426,6 +426,7 @@ export const MCP_TOOLS: McpTool[] = [
         posts: { type: 'array', items: { $ref: '#/$defs/post' }, description: 'Matching posts. Absent when feed is users.' },
         users: { type: 'array', items: { $ref: '#/$defs/author' }, description: 'Matching accounts. Present only when feed is users.' },
         degraded: { type: 'boolean', description: 'True when results came from a web index rather than live X: ordering and coverage differ and metrics are absent.' },
+        stale_at: { type: 'string', description: 'Original fetch time of expired search results served during an outage, in ISO 8601.' },
         ...BROWSE_COMMON_OUTPUT,
       },
       $defs: OUTPUT_DEFS,
@@ -870,6 +871,7 @@ function browseStructured(result: BrowseResult): Record<string, unknown> {
   if (result.users !== undefined) structured.users = result.users
   if (result.nextCursor !== undefined) structured.next_cursor = result.nextCursor
   if (result.degraded !== undefined) structured.degraded = result.degraded
+  if (result.staleAt !== undefined) structured.stale_at = result.staleAt
   return structured
 }
 

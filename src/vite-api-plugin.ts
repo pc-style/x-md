@@ -292,8 +292,8 @@ async function handleBrowse(url: URL, req: IncomingMessage, res: ServerResponse)
   if (answerQuota(req, res, quota)) return true
   try {
     const result = await pending
-    // As api/browse.ts: a cache hit spends no search quota, so the earlier report still holds.
-    if (scope === 'search' && result.cache !== 'hit') applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
+    // As api/browse.ts: a fresh cache hit spends no search quota; a stale one passed the burst gate.
+    if (scope === 'search' && (result.cache !== 'hit' || result.staleAt)) applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
     const response = browseResponse(result, wantsJson(url.searchParams.get('format'), String(req.headers.accept ?? '')))
     res.statusCode = response.status
     for (const [key, value] of Object.entries(response.headers)) res.setHeader(key, value)
@@ -316,6 +316,8 @@ async function handleBrowse(url: URL, req: IncomingMessage, res: ServerResponse)
     if (!(error instanceof BrowseError)) console.error(error)
     if (error instanceof BrowseError && error.status === 429 && error.policy && error.retryAfter !== undefined) {
       applyExhaustedQuota(res, await settleRequestQuota(quota, scope, quotaCaller), error.policy, error.retryAfter)
+    } else if (scope === 'search' && (!(error instanceof BrowseError) || error.status >= 500 || error.status === 400)) {
+      applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
     }
     respondProblem(req, res, problemFrom(error, problemInstance(req)))
   }

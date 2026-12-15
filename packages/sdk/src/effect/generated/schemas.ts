@@ -161,6 +161,7 @@ export const BrowseResponse: Schema.Codec<T.BrowseResponse> = Schema.StructWithR
   nextCursor: Schema.optionalKey(Schema.String),
   source: Schema.Literals(['fxtwitter', 'xsearch', 'firecrawl']),
   degraded: Schema.optionalKey(Schema.Boolean),
+  staleAt: Schema.optionalKey(Schema.String),
   markdown: Schema.String,
   cache: Schema.Literals(['hit', 'miss', 'bypass']),
 }), [Schema.Record(Schema.String, Schema.Unknown)])

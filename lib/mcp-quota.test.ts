@@ -17,8 +17,10 @@ vi.mock('./fxtwitter.js', () => ({
 }))
 
 import handler from '../api/mcp.js'
+import { resetSearchBreaker } from './browse.js'
 import { resetMemoryCache } from './cache.js'
-import { fetchFxProfile, fetchFxProfileStatuses } from './fxtwitter.js'
+import { fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
+import { ConvertError } from './errors.js'
 import { resetRateLimits } from './ratelimit.js'
 
 function post(body: unknown, ip: string) {
@@ -66,6 +68,26 @@ describe('/mcp tools/call spends the api-ip allowance', () => {
 
     // Another address keeps its own allowance.
     expect((await profileCall(4, 'quota_three', '203.0.113.8')).json.result.isError).toBe(false)
+  })
+
+  test('a stale result keeps the charge for the attempted live search', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const ip = '203.0.113.11'
+      const search = () => post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x_md_search_posts', arguments: { q: 'example' } } }, ip)
+      vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [{ id: '1', text: 'example' }] })
+        .mockRejectedValueOnce(new ConvertError(503, 'down', 'search_unavailable'))
+      expect((await search()).json.result.structuredContent.cache).toBe('miss')
+      vi.setSystemTime(Date.now() + 601_000)
+      const { json, res } = await search()
+      expect(json.result.structuredContent.stale_at).toBeTruthy()
+      expect(res.getHeader('RateLimit')).toContain('"api-ip";r=1;')
+      await profileCall(2, 'other', ip)
+      expect((await profileCall(3, 'third', ip)).res.statusCode).toBe(429)
+    } finally {
+      vi.useRealTimers()
+      await resetSearchBreaker()
+    }
   })
 
   test('cache hits for the same handle are free', async () => {

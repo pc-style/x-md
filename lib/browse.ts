@@ -1,6 +1,6 @@
 import type { CacheStatus } from './cache.js'
 import { cacheControlHeader, vercelCacheControlHeader } from './cache.js'
-import { ConvertError } from './errors.js'
+import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import { kv } from './kv.js'
 import { SEARCH_IP, SEARCH_KEY, searchIpKey, searchKeyKey } from './quotas.js'
 import { rateLimit } from './ratelimit.js'
@@ -19,6 +19,7 @@ const ACCOUNT_SEARCH_LIMIT = 20
 const MAX_PAGE = 10
 /** Degraded search results are re-checked quickly so recovery of the live source shows up. */
 const DEGRADED_TTL_MS = 60_000
+const SEARCH_RETENTION_MS = 3600_000
 /**
  * How long a served result is reused by the app cache and the CDN. Latest posts
  * and search move fast; follower lists change slowly and cost the most pages.
@@ -266,6 +267,8 @@ export interface BrowseResult {
   source: BrowseSource
   /** Set when a fallback source served the result instead of live X data. */
   degraded?: boolean
+  /** Original fetch time for an expired search served during an outage. */
+  staleAt?: string
   markdown: string
   cache: CacheStatus
 }
@@ -297,21 +300,20 @@ export function isOriginalPost(post: FxTweet): boolean {
 
 /**
  * One profile page of exactly `limit` kept posts, assembled from as many
- * upstream pages as it takes. The continuation cursor is forged at the last
- * returned original post (lib/fx-cursor.ts), so the next page starts right
- * after it instead of at an upstream page boundary. Page mode walks `page`
- * such blocks and returns the last one.
+ * upstream pages as it takes. Keep the timeline and offset together: a mixed
+ * timeline cursor must never resume against the originals-only timeline.
  */
 async function collectProfilePosts(
   handle: string,
   page: number,
   cursor: string | undefined,
+  seek: string | undefined,
   limit: number,
   withReplies: boolean,
   withReposts: boolean,
   nocache: boolean,
 ): Promise<FxListResponse<FxTweet>> {
-  const { ownPost, isRepost, isReply } = await import('./import.js')
+  const { ownPost, isRepost, isReply, postTime } = await import('./import.js')
   const { fetchFxProfileStatuses } = await import('./fxtwitter.js')
   const keep = (post: FxTweet): boolean => {
     if (!ownPost(post, handle)) return false
@@ -319,16 +321,30 @@ async function collectProfilePosts(
     if (isReply(post)) return withReplies
     return true
   }
-  const raw = cursor?.startsWith('profile:') ? cursor.slice(8) : cursor
-  const position = raw ? splitOffset(raw) : undefined
+  const mixedPrefix = 'profile:mixed:'
+  let mixed = withReplies || !!cursor?.startsWith(mixedPrefix)
+  const raw = cursor?.startsWith(mixedPrefix) ? cursor.slice(mixedPrefix.length) : cursor?.startsWith('profile:') ? cursor.slice(8) : cursor
+  const position = raw ? splitOffset(raw) : seek ? { raw: seek, offset: 0 } : undefined
+  const load = (next?: string) => shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '', mixed]), nocache,
+    () => fetchFxProfileStatuses(handle, next, 100, { browse: true, withReplies: mixed, retries: 2 }))
   const list = await collectList(page, position ? { cursor: position.raw, offset: position.offset } : undefined, limit,
     async next => {
-      const result = await shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '', withReplies]), nocache,
-        () => fetchFxProfileStatuses(handle, next, 100, { withReplies, retries: 2 }))
-      return { ...result, results: result.results.filter(keep) }
+      const result = await load(next).catch(error => {
+        // A date seek works on either timeline. A continuation belongs to its original timeline.
+        if (mixed || cursor || next !== seek || !(error instanceof ConvertError)) throw error
+        if (error.code !== 'upstream_unavailable' && !(seek && error.code === 'partial_upstream_failure')) throw error
+        mixed = true
+        return load(next)
+      })
+      const results = result.results.filter(keep)
+      // A recent reply can pull its older parent to the top of the mixed page.
+      // Reposts have no repost timestamp, so retain upstream order for those feeds.
+      if (mixed && !withReplies && !withReposts) results.sort((a, b) => postTime(b) - postTime(a))
+      return { ...result, results }
     }, PROFILE_MAX_UPSTREAM_PAGES)
   const next = joinOffset(list.next)
-  return { results: [...new Map(list.results.map(post => [post.id, post])).values()], cursor: next ? { bottom: `profile:${next}` } : undefined }
+  const prefix = mixed && !withReplies ? mixedPrefix : 'profile:'
+  return { results: [...new Map(list.results.map(post => [post.id, post])).values()], cursor: next ? { bottom: prefix + next } : undefined }
 }
 
 function postLine(post: FxTweet, full: boolean): string {
@@ -386,6 +402,7 @@ function renderMarkdown(input: BrowseInput, result: Omit<BrowseResult, 'markdown
     lines.push('## Latest posts', ...(result.posts ?? []).map((post) => postLine(post, full)))
   } else if (result.resource === 'search') {
     lines.push(`# X search: ${result.query}`, '')
+    if (result.staleAt) lines.push(`> Live search is unavailable. Showing cached results from ${result.staleAt}.`, '')
     if (result.degraded) lines.push(`> ${DEGRADED_NOTE}`, '')
     lines.push(...(result.users ?? []).map((user) => userLine(user, full)))
     lines.push(...(result.posts ?? []).map((post) => postLine(post, result.degraded ? false : full)))
@@ -410,7 +427,7 @@ function searchFeed(value: string | null | undefined): string {
   return requested === 'media' ? 'photos' : ['latest', 'top', 'photos', 'videos', 'users'].includes(requested) ? requested : 'latest'
 }
 
-async function browseUncached(input: BrowseInput, resource: BrowseResource, page: number, limit: number): Promise<BrowsePayload> {
+async function browseUncached(input: BrowseInput, resource: BrowseResource, page: number, limit: number, hasRetainedPage: () => boolean): Promise<BrowsePayload> {
   const { parseDateInput, cursorAt } = await import('./fx-cursor.js')
   const { fetchFxConnections, fetchFxConversationReplies, fetchFxProfile, searchFxStatuses } = await import('./fxtwitter.js')
   const { searchXStatuses, searchXUsers, xsearchConfigured } = await import('./xsearch.js')
@@ -456,6 +473,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
       // Own-account searches spend a scarce per-account budget: one upstream page per request.
       const accountLimit = Math.min(limit, ACCOUNT_SEARCH_LIMIT)
       const list = await collectList(page, tagged ? { cursor: tagged.raw, offset: tagged.offset } : undefined, accountLimit, (cursor) => searchXUsers(query, cursor, accountLimit, caller), 1, true)
+      // An incomplete page defers to a complete one still retained for outages.
+      if (list.warnings?.length && hasRetainedPage()) throw new ConvertError(503, 'X user search is temporarily unavailable. Retry shortly.', 'search_unavailable')
       return { resource, users: list.results, query: typed, feed, page, limit: accountLimit, nextCursor: tagCursor('xsearch', list.next), warnings: list.warnings, source: 'xsearch' }
     }
 
@@ -473,6 +492,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     // posts for the same query. Otherwise anyone could open the shared breaker with
     // a query that matches nothing, moving every caller onto the scarcer tiers.
     let fxNoTimeline: ConvertError | undefined
+    // An incomplete page defers to a complete one still retained for outages.
+    let stalled: ConvertError | undefined
     for (const provider of providers) {
       const isFallback = outage || (provider.source === 'xsearch' && !tagged && fxDown)
       try {
@@ -484,17 +505,19 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         if (provider.source === 'fxtwitter') await clearSearchBreaker()
         // Another source finding nothing either confirms the empty answer.
         if (fxNoTimeline && list.results.length > 0) await tripSearchBreaker()
+        if (list.warnings?.length && hasRetainedPage()) throw (stalled = new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable'))
         // Report only once the fallback has served the request.
         if (isFallback && !(fxNoTimeline && list.results.length === 0)) trackFallback('fxtwitter', provider.source, outage ? 'primary_error' : 'primary_unavailable')
         return { resource, posts: list.results, query: typed, feed, page, limit: provider.limit, nextCursor: tagCursor(provider.source, list.next), warnings: list.warnings, source: provider.source }
       } catch (error) {
-        if (!(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
+        if (error === stalled || !(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
         if (provider.source === 'fxtwitter' && error !== fxNoTimeline) await tripSearchBreaker()
         outage = error
       }
     }
 
-    // Web-index fallback only for a fresh first page: it has no notion of X cursors.
+    // Never overwrite a retained live page with snippets or an empty page during an outage.
+    if (hasRetainedPage()) throw outage ?? new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
     const webIndexEligible = !truthy(input.require_live) && ['latest', 'top'].includes(feed) && page === 1 && !tagged
     const firecrawl = webIndexEligible ? await import('./firecrawl.js') : undefined
     if (firecrawl?.firecrawlSearchConfigured()) {
@@ -509,8 +532,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         if (!(error instanceof ConvertError && error.code === 'firecrawl_unavailable')) throw error
       }
     }
-    // No other tier was there to check FxTwitter's empty answer, so it stands. If
-    // one was there and failed too, nothing shows the query matches nothing: 503.
+    // Without a retained page or another source, accept the ambiguous empty answer.
+    // If another live source failed too, report the outage instead.
     if (fxNoTimeline && outage === fxNoTimeline) return { resource, posts: [], query: typed, feed, page, limit, source: 'fxtwitter' }
     throw outage ?? new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
   }
@@ -518,7 +541,7 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
   if (resource === 'replies') {
     if (!input.id || !/^\d{1,25}$/.test(input.id)) throw new ConvertError(400, '`id` must be a numeric post id.', 'invalid_option')
     if (input.cursor || page !== 1) throw new ConvertError(400, 'Replies are a bounded sample and do not support pagination.', 'invalid_option')
-    const posts = await fetchFxConversationReplies(input.id, 'recency', limit)
+    const posts = await fetchFxConversationReplies(input.id, 'recency', limit, undefined, true)
     return { resource, posts, page, limit, source: 'fxtwitter' as const }
   }
   const handle = validHandle(input.handle)
@@ -530,10 +553,19 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     const profileLookup = shareBrowseLookup(JSON.stringify(['profile', handle]), truthy(input.nocache), () => fetchFxProfile(handle))
     const listLookup = input.include_posts === false || input.include_posts === 'false' || input.include_posts === '0'
       ? Promise.resolve({ results: [] } as FxListResponse<FxTweet>)
-      : collectProfilePosts(handle, page, input.cursor ?? (until ? cursorAt(until) : undefined), limit, withReplies, withReposts, truthy(input.nocache))
-    // The profile decides a missing account; a timeline failure alone only ever says "retry".
+      : collectProfilePosts(handle, page, input.cursor ?? undefined, until ? cursorAt(until) : undefined, limit, withReplies, withReposts, truthy(input.nocache))
+    // Even two deployments can miss the same profile while serving its posts.
+    // An explicit suspension or deletion still wins over stale timeline data.
     void listLookup.catch(() => {})
-    const profile = await profileLookup
+    const profile = await profileLookup.catch(async error => {
+      const { FxAccountMissingError } = await import('./fxtwitter.js')
+      if (!(error instanceof FxAccountMissingError && error.evidence === 'inferred') &&
+          !(error instanceof ConvertError && ['upstream_unavailable', 'upstream_rate_limited', 'fxtwitter_network'].includes(error.code ?? ''))) throw error
+      const timeline = await listLookup.catch(() => undefined)
+      const author = timeline?.results.find(post => post.author?.screen_name?.toLowerCase() === handle.toLowerCase())?.author
+      if (!author || author.protected) throw error
+      return author
+    })
     const list = await listLookup
     return { resource, profile, posts: list.results, handle, page, limit, nextCursor: list.cursor?.bottom, with_replies: withReplies, with_reposts: withReposts, source: 'fxtwitter' as const }
   }
@@ -568,7 +600,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     if (!allowed) throw new ConvertError(429, 'Too many requests from this address. Cached responses do not count against the allowance.', 'rate_limited')
   })
   admitted?.catch(() => undefined)
-  const [{ buildCacheKey, withCache }, { waitUntil }] = await Promise.all([import('./cache.js'), import('@vercel/functions')])
+  const [{ buildCacheKey, withCache, getStale }, { waitUntil }] = await Promise.all([import('./cache.js'), import('@vercel/functions')])
   const resource = input.resource as BrowseResource
   if (!['profile', 'search', 'followers', 'following', 'replies'].includes(resource)) {
     throw new ConvertError(400, 'Unsupported browse resource.', 'invalid_resource')
@@ -595,7 +627,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   // split one result across entries. X handles are case-insensitive.
   const search = resource === 'search'
   const key = buildCacheKey({
-    v: 8,
+    v: resource === 'profile' ? 9 : 8,
     resource,
     id: resource === 'replies' ? input.id ?? '' : '',
     handle: search || resource === 'replies' ? '' : bareHandle(input.handle).toLowerCase(),
@@ -617,17 +649,29 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   const flightKey = resource === 'search'
     ? JSON.stringify([caller.kind, caller.kind === 'key' ? caller.id : caller.ip ?? ''])
     : undefined
+  const allowStale = search && !truthy(input.require_live) && !truthy(input.nocache)
+  const servable = (value: BrowsePayload) => !value.degraded && !value.warnings?.length && !!(value.posts?.length || value.users?.length)
+  const retainedPage = () => {
+    const stale = allowStale ? getStale<BrowsePayload>(key) : undefined
+    return stale && servable(stale.value) ? stale : undefined
+  }
   const cached = await withCache(
     key,
     truthy(input.nocache),
-    () => browseUncached(input, resource, page, limit),
+    () => browseUncached(input, resource, page, limit, () => !!retainedPage()),
     (value) => (value.degraded || value.warnings?.length ? DEGRADED_TTL_MS : BROWSE_TTL_MS[resource]),
     flightKey,
     // The in-process copy is stored at once; the shared write is best-effort
     // and nothing in this response depends on it, so the caller does not wait
     // out its round trip. waitUntil keeps the function alive until it lands.
-    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits },
-  )
+    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits, retainFor: allowStale ? (value) => (servable(value as BrowsePayload) ? SEARCH_RETENTION_MS : undefined) : undefined },
+  ).catch((error: unknown) => {
+    const outage = error instanceof SharedSearchCapacityError || (error instanceof ConvertError && error.code === 'search_unavailable')
+    if (!allowStale || !outage) throw error
+    const stale = retainedPage()
+    if (!stale) throw error
+    return { value: { ...stale.value, staleAt: new Date(stale.storedAt).toISOString() }, status: 'hit' as const }
+  })
   // The entry may have been filled by another spelling of the handle; echo this caller's.
   const base = cached.value.handle === undefined ? cached.value : { ...cached.value, handle: validHandle(input.handle) }
   return { ...base, markdown: renderMarkdown(input, base, truthy(input.full)), cache: cached.status }
@@ -643,11 +687,15 @@ export function browseResponse(result: BrowseResult, asJson: boolean): { status:
     'X-Result-Count': String(result.posts?.length ?? result.users?.length ?? 0),
   }
   if (result.degraded) headers['X-Search-Degraded'] = 'true'
-  if (result.cache !== 'bypass') {
+  if (result.staleAt) {
+    headers['X-Search-Stale-At'] = result.staleAt
+    headers['Cache-Control'] = 'no-store'
+    headers['Vercel-CDN-Cache-Control'] = 'no-store'
+  } else if (result.cache !== 'bypass') {
     headers['Cache-Control'] = cacheControlHeader()
-    headers['Vercel-CDN-Cache-Control'] = result.degraded || result.warnings?.length
-      ? vercelCacheControlHeader(DEGRADED_TTL_MS / 1000)
-      : vercelCacheControlHeader(BROWSE_TTL_MS[result.resource] / 1000)
+    const ttl = (result.degraded || result.warnings?.length ? DEGRADED_TTL_MS : BROWSE_TTL_MS[result.resource]) / 1000
+    // Only the application can label stale search results and honor require_live.
+    headers['Vercel-CDN-Cache-Control'] = result.resource === 'search' ? `public, s-maxage=${ttl}` : vercelCacheControlHeader(ttl)
   }
   return { status: 200, headers, body: asJson ? JSON.stringify(result) : result.markdown }
 }

@@ -20,6 +20,9 @@ export class ConvertError extends Error {
   }
 }
 
+/** Only the shared live pool is exhausted; the caller still has allowance. */
+export class SharedSearchCapacityError extends ConvertError {}
+
 /** A known thread needs parent context, but the provider cannot supply it yet. */
 export class ParentContextThrottleError extends ConvertError {
   constructor(error: ConvertError) {

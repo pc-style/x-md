@@ -7,7 +7,7 @@ import { IMPORT_KEY } from './quotas.js'
 import { createApiKey, deleteApiKey, listApiKeys, toView, updateApiKey, type ApiKeyRecord } from './apikeys.js'
 import { kvDurable } from './kv.js'
 import { resetPool, setPoolSettings } from './pool.js'
-import { defaultKeyLimitPer15m, searchPoolSnapshot, searchRateModel } from './xsearch.js'
+import { defaultKeyLimitPer15m, searchPoolSnapshot, searchRateModel, syncSearchHealth } from './xsearch.js'
 
 /** A failed operation, for the transport to send as problem details. `code` names an ERROR_CATALOG entry. */
 export interface AdminFailure {
@@ -33,10 +33,12 @@ export async function handleKeysApi(method: string, body: unknown): Promise<Admi
   const input = (body ?? {}) as Record<string, unknown>
   switch (method) {
     case 'GET': {
+      await syncSearchHealth()
       const keys = (await listApiKeys()).map(toView)
       return { status: 200, body: { keys, defaultLimit: defaultKeyLimitPer15m(), defaultImportLimit: IMPORT_KEY.quota } }
     }
     case 'POST': {
+      await syncSearchHealth()
       const label = (typeof input.label === 'string' ? input.label : '').trim().slice(0, 80) || 'unnamed'
       let limit = defaultKeyLimitPer15m()
       if (input.limitPer15m !== undefined && input.limitPer15m !== null && input.limitPer15m !== '') {
@@ -94,6 +96,7 @@ export async function handlePoolApi(method = 'GET', body: unknown = {}): Promise
     return failed(405, 'method_not_allowed', `${method} is not supported on this route.`)
   }
   resetPool() // admin wants a live view, not the few-second cache
+  await syncSearchHealth()
   const model = searchRateModel()
   const [keys, share] = await Promise.all([listApiKeys(), searchPoolSnapshot()])
   const active = keys.filter((k) => !k.disabled)

@@ -269,6 +269,10 @@ const COMPONENT_HEADERS: Record<string, HeaderObject> = {
     description: 'Present and `true` when live X search was unavailable and web-indexed snippets were served instead.',
     schema: { type: 'string', const: 'true' },
   },
+  XSearchStaleAt: {
+    description: 'Original fetch time when an outage caused search to serve expired results less than an hour old.',
+    schema: { type: 'string', format: 'date-time' },
+  },
   Allow: {
     description: 'Methods this route accepts. x.md is read-only.',
     schema: { type: 'string', const: 'GET, HEAD, OPTIONS' },
@@ -566,6 +570,7 @@ const BROWSE_SUCCESS_HEADERS: Record<string, HeaderObject> = {
 const SEARCH_SUCCESS_HEADERS: Record<string, HeaderObject> = {
   ...BROWSE_SUCCESS_HEADERS,
   'X-Search-Degraded': headerRef('XSearchDegraded'),
+  'X-Search-Stale-At': headerRef('XSearchStaleAt'),
 }
 
 /** `application/json` is listed first everywhere: it is the machine default. */
@@ -848,7 +853,7 @@ function searchOperation(path: string, operationId: string, summary: string, lea
       summary,
       description: `${lead}\n\nResults are paged: prefer the opaque \`nextCursor\` over the ordinal \`page\`, and send a cursor back only to the feed that issued it. When live X search is unavailable, x.md may answer with web-indexed snippets marked \`degraded: true\` and no cursor. ${NEGOTIATION}`,
       tags: ['Search'],
-      parameters: [...parameters, booleanParam('require_live', 'Reject degraded web snippets with 503 instead of treating them as a mention timeline.', BROWSE_TRUE)],
+      parameters: [...parameters, booleanParam('require_live', 'Reject web snippets and expired cache entries. Fresh cached results are still eligible.', BROWSE_TRUE)],
       success: browseSuccess('A page of matching posts, or of matching accounts when `feed=users`.', true),
       errors: SEARCH_ERRORS,
       docs: 'search',
@@ -1243,6 +1248,7 @@ function schemas(): Record<string, JsonSchema> {
         nextCursor: str('Opaque cursor for the next page. Absent when there is no continuation — including on degraded search results. Send it back as `cursor`; never decode or edit it, and never reuse it on another feed.'),
         source: { type: 'string', enum: ['fxtwitter', 'xsearch', 'firecrawl'], description: 'Upstream provider that answered.' },
         degraded: { type: 'boolean', description: 'True when live X search was unavailable and web-indexed snippets were served instead: ordering and coverage differ, text may be truncated, metrics are missing, and there is no cursor.' },
+        staleAt: { type: 'string', format: 'date-time', description: 'Original fetch time of expired search results served during an outage. Always less than an hour old.' },
         markdown: str('The rendered Markdown, identical to what `Accept: text/markdown` returns.'),
         cache: { type: 'string', enum: ['hit', 'miss', 'bypass'], description: 'Whether the application cache served this response.' },
       },

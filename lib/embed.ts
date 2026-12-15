@@ -397,7 +397,7 @@ export function oembedPayload(query: OEmbedQuery, origin: string): Record<string
   // would name an account the caller never asked for.
   const handle = echoable(query.author)
   const author = fromUrl?.handle || (handle && /^[A-Za-z0-9_]{1,15}$/.test(handle) ? handle : undefined) || 'i'
-  const status = fromUrl?.id || (/^\d{1,25}$/.test(query.status ?? '') ? query.status : undefined) || '0'
+  const status = fromUrl?.id || (/^\d+$/.test(query.status ?? '') ? query.status : undefined) || '0'
   const provider = echoable(query.provider, 60)
   const statusUrl = fromUrl?.canonicalUrl ?? `https://x.com/${encodeURIComponent(author)}/status/${status}`
   return {

@@ -268,7 +268,10 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   // A tool answered from the application cache reached no upstream, so it is
   // served even on a spent allowance and gives its charge back. Only a call
   // that needed an upstream is refused, and it keeps its charge.
-  const hit = outcome !== null && 'result' in outcome && (outcome.result as { structuredContent?: { cache?: unknown } }).structuredContent?.cache === 'hit'
+  const content = outcome !== null && 'result' in outcome
+    ? (outcome.result as { structuredContent?: { cache?: unknown; stale_at?: unknown } }).structuredContent
+    : undefined
+  const hit = content?.cache === 'hit' && content.stale_at === undefined
   if (quota && hit && quota.bucket !== undefined) {
     // Nothing below reads the store again, so the refund need not hold the answer.
     waitUntil(refundRateLimit(apiIpKey(resolved.ip), API_IP.windowSec, quota.bucket))

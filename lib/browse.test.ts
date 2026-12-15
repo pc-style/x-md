@@ -37,7 +37,8 @@ vi.mock('./xsearch.js', () => ({
   searchXUsers: vi.fn(),
 }))
 
-vi.mock('./fxtwitter.js', () => ({
+vi.mock('./fxtwitter.js', async original => ({
+  ...await original<typeof import('./fxtwitter.js')>(),
   FX_BASES: ['https://api.fxtwitter.com'],
   fetchFxProfile: vi.fn(),
   fetchFxProfileStatuses: vi.fn(),
@@ -50,11 +51,11 @@ import { browse, browseResponse, isOriginalPost, resetSearchBreaker } from './br
 import { decodeTimelineCursor, snowflakeTime } from './fx-cursor.js'
 import { waitUntil } from '@vercel/functions'
 import { buildCacheKey, vercelCacheControlHeader, withCache } from './cache.js'
-import { ConvertError } from './errors.js'
+import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import { firecrawlSearchConfigured, searchFirecrawlStatuses } from './firecrawl.js'
 import { rateLimit } from './ratelimit.js'
 import { searchXStatuses, searchXUsers, xsearchConfigured } from './xsearch.js'
-import { fetchFxConnections, fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
+import { FxAccountMissingError, fetchFxConnections, fetchFxProfile, fetchFxProfileStatuses, searchFxStatuses } from './fxtwitter.js'
 
 const realCache = await vi.importActual<typeof import('./cache.js')>('./cache.js')
 const post = { id: '1', text: 'hello', url: 'https://x.com/ada/status/1', author: { screen_name: 'ada' } }
@@ -79,6 +80,24 @@ describe('browse', () => {
     expect(result.markdown).toContain('[Source](https://x.com/ada/status/1)')
     expect(result.markdown).toContain('cursor=profile%3Anext')
     expect(result.markdown).toContain('page=2')
+  })
+
+  test('matching timeline authors resolve ambiguous profile misses but never override a suspension', async () => {
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [
+      { id: '1', author: { screen_name: 'bob' }, reposted_by: { screen_name: 'ada' } },
+      { id: '2', author: { screen_name: 'Ada', id: '42' } },
+    ] })
+    vi.mocked(fetchFxProfile).mockRejectedValue(new FxAccountMissingError('inferred'))
+    const input = { resource: 'profile', handle: 'ada', with_reposts: true, nocache: true }
+    await expect(browse(input)).resolves.toMatchObject({ profile: { screen_name: 'Ada', id: '42' } })
+    await expect(browse({ ...input, limit: 1 })).rejects.toMatchObject({ status: 404 })
+    vi.mocked(fetchFxProfile).mockRejectedValueOnce(new FxAccountMissingError('explicit'))
+    await expect(browse(input)).rejects.toMatchObject({ status: 404 })
+    // A pooled base's 5xx or network failure is just as ambiguous as a lone base's.
+    for (const code of ['upstream_rate_limited', 'fxtwitter_network']) {
+      vi.mocked(fetchFxProfile).mockRejectedValueOnce(new ConvertError(503, 'down', code))
+      await expect(browse(input)).resolves.toMatchObject({ profile: { screen_name: 'Ada' } })
+    }
   })
 
   test('a missing account is a 404 even when its timeline fails first', async () => {
@@ -185,7 +204,7 @@ describe('browse', () => {
     expect(response.headers).toMatchObject({
       Vary: 'Accept',
       'Cache-Control': 'public, max-age=300',
-      'Vercel-CDN-Cache-Control': 'public, s-maxage=300',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=600',
     })
     expect(response.headers['X-Source']).toBe('fxtwitter')
     expect(response.headers['X-Result-Count']).toBe('1')
@@ -208,6 +227,20 @@ test('provider filtering identifies replies and reposts', () => {
 
 describe('search fallback', () => {
   const outage = new ConvertError(503, 'down', 'search_unavailable')
+
+  test('neither shared nor personal exhaustion spends web-index capacity', async () => {
+    const shared = new SharedSearchCapacityError(429, 'pool full', 'rate_limited', 42, 'account-ip')
+    const personal = new ConvertError(429, 'quota reached', 'rate_limited', 42, 'account-ip')
+    vi.mocked(xsearchConfigured).mockReturnValue(true)
+    vi.mocked(searchFxStatuses).mockResolvedValue({ results: [], noTimeline: true })
+    vi.mocked(searchXStatuses).mockRejectedValueOnce(personal).mockRejectedValue(shared)
+    const input = { resource: 'search', q: 'hello', nocache: true }
+    await expect(browse(input)).rejects.toBe(personal)
+    await expect(browse({ ...input, require_live: true })).rejects.toBe(shared)
+    await expect(browse(input)).rejects.toBe(shared)
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
+    vi.mocked(xsearchConfigured).mockReturnValue(false)
+  })
 
   test('serves Firecrawl snippets as a degraded result when live search is down', async () => {
     vi.mocked(searchFxStatuses).mockRejectedValue(outage)
@@ -463,6 +496,79 @@ describe('cache lookup and admission', () => {
     expect(await browse({ resource: 'search', q: 'X-MD', ip: '1.2.3.4' })).toMatchObject({ cache: 'miss' })
   })
 
+  test('a retained live page takes priority over web snippets during an outage', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockRejectedValue(new ConvertError(503, 'down', 'search_unavailable'))
+    vi.mocked(searchFirecrawlStatuses).mockRejectedValue(new ConvertError(503, 'down', 'firecrawl_network'))
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
+  })
+
+  test('an ambiguous empty continuation page never replaces its retained live page', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello', cursor: 'fxtwitter:page2' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockResolvedValue({ results: [], noTimeline: true })
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+  })
+
+  test('a stalled continuation serves its retained page instead of replacing it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const input = { resource: 'search', q: 'hello', cursor: 'fxtwitter:page2' }
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockResolvedValue({ results: [], cursor: { bottom: 'page3' } })
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+    vi.setSystemTime(Date.now() + 120_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+  })
+
+  test('a stalled users continuation serves its retained page instead of replacing it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.mocked(xsearchConfigured).mockReturnValue(true)
+    const user = { screen_name: 'ada', name: 'Ada' }
+    const input = { resource: 'search', feed: 'users', q: 'hello', cursor: 'xsearch:page2' }
+    vi.mocked(searchXUsers).mockResolvedValueOnce({ results: [user] }).mockResolvedValue({ results: [], cursor: { bottom: 'page3' } })
+    await browse(input)
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), users: [user] })
+  })
+
+  test('only shared outages can serve matching expired search pages, without extending their lifetime', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+    vi.mocked(buildCacheKey).mockImplementation(realCache.buildCacheKey)
+    vi.mocked(xsearchConfigured).mockReturnValue(true)
+    vi.mocked(searchXStatuses).mockResolvedValue({ results: [post] })
+    const input = { resource: 'search', feed: 'photos', q: 'hello', ip: '1.2.3.4' }
+    await browse(input)
+    await browse({ ...input, require_live: true })
+    vi.setSystemTime(start + 600_000)
+    const shared = new SharedSearchCapacityError(429, 'pool full', 'rate_limited')
+    vi.mocked(searchXStatuses).mockRejectedValue(shared)
+    const result = await browse(input)
+    const staleAt = new Date(start).toISOString()
+    expect(result).toMatchObject({ staleAt, cache: 'hit', posts: [post] })
+    expect(result.markdown).toContain(`Showing cached results from ${staleAt}`)
+    expect(browseResponse(result, true).headers).toMatchObject({ 'X-Search-Stale-At': staleAt, 'Vercel-CDN-Cache-Control': 'no-store' })
+    for (const change of [{ q: 'different' }, { require_live: true }, { nocache: true }, { page: 2 }]) {
+      await expect(browse({ ...input, ...change })).rejects.toBe(shared)
+    }
+    const personal = new ConvertError(429, 'personal', 'rate_limited')
+    vi.mocked(searchXStatuses).mockRejectedValueOnce(personal)
+    await expect(browse(input)).rejects.toBe(personal)
+    const down = new ConvertError(503, 'down', 'search_unavailable')
+    vi.mocked(searchXStatuses).mockRejectedValue(down)
+    vi.setSystemTime(start + 3599_999)
+    expect(await browse(input)).toMatchObject({ staleAt })
+    vi.setSystemTime(start + 3600_000)
+    await expect(browse(input)).rejects.toBe(down)
+  })
+
   test('each resource keeps its own TTL in the app cache and at the CDN', async () => {
     const ttls: number[] = []
     vi.mocked(withCache).mockImplementation(async (_key, _nocache, fn, ttlFor) => {
@@ -483,7 +589,7 @@ describe('cache lookup and admission', () => {
     vi.mocked(vercelCacheControlHeader).mockImplementation(realCache.vercelCacheControlHeader)
     expect(results.map((result) => browseResponse(result, false).headers['Vercel-CDN-Cache-Control'])).toEqual([
       'public, s-maxage=1800, stale-while-revalidate=7200',
-      'public, s-maxage=600, stale-while-revalidate=2400',
+      'public, s-maxage=600',
       'public, s-maxage=21600, stale-while-revalidate=86400',
     ])
   })
@@ -514,7 +620,10 @@ describe('cache lookup and admission', () => {
     // Nothing was stored for the denied caller: an admitted request still goes to the provider.
     expect(await browse({ resource: 'search', q: 'hello', ip: '1.2.3.4' }, { admission: Promise.resolve(true) })).toMatchObject({ cache: 'miss', source: 'fxtwitter' })
     expect(searchFxStatuses).toHaveBeenCalledTimes(1)
-    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil })
+    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil, retainFor: expect.any(Function) })
+    // Only a page the outage fallback could serve is kept past its TTL.
+    const { retainFor } = vi.mocked(withCache).mock.lastCall![5]!
+    expect([{ posts: [post] }, { posts: [] }, { posts: [post], degraded: true }, { posts: [post], warnings: ['x'] }].map(retainFor!)).toEqual([3600_000, undefined, undefined, undefined])
   })
 
   test('a cached result still waits for admission and is withheld from a denied caller', async () => {
@@ -622,12 +731,28 @@ describe('profile pages', () => {
     expect(all.posts?.map((p) => p.id?.slice(-1))).toEqual(['1', '2', '3'])
     expect(all.markdown).toContain('with_replies=true')
     expect(all.markdown).toContain('with_reposts=true')
-    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { withReplies: true, retries: 2 })
+    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { browse: true, withReplies: true, retries: 2 })
     const replies = await browse({ resource: 'profile', handle: 'ada', with_replies: 'true', nocache: true })
     expect(replies.posts?.map((p) => p.id?.slice(-1))).toEqual(['1', '2'])
     const originals = await browse({ resource: 'profile', handle: 'ada', nocache: true })
     expect(originals.posts?.map((p) => p.id?.slice(-1))).toEqual(['1'])
-    expect(fetchFxProfileStatuses).toHaveBeenCalledWith('ada', undefined, 100, { withReplies: false, retries: 2 })
+    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', REAL, 100, { browse: true, withReplies: false, retries: 2 })
+  })
+
+  test('an older conversation parent does not displace a newer original at the page boundary', async () => {
+    vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada' })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(new ConvertError(503, 'down', 'upstream_unavailable')).mockResolvedValue({ results: [
+      { ...mine(1), created_timestamp: 100 },
+      { ...mine(3), created_timestamp: 300, replying_to_status: [mine(1).id] },
+      { ...mine(2), created_timestamp: 200 },
+    ] })
+    const input = { resource: 'profile', handle: 'ada', limit: 1, nocache: true }
+    const first = await browse(input)
+    expect(first.posts?.[0].id).toBe(mine(2).id)
+    expect(first.nextCursor).toBe('profile:mixed:@1')
+    const second = await browse({ ...input, cursor: first.nextCursor })
+    expect(second.posts?.[0].id).toBe(mine(1).id)
+    expect(fetchFxProfileStatuses).toHaveBeenLastCalledWith('ada', undefined, 100, { browse: true, withReplies: true, retries: 2 })
   })
 
   test('assembles up to 100 posts from several upstream pages and cuts exactly at the limit', async () => {
@@ -659,12 +784,16 @@ describe('profile pages', () => {
     expect(third.nextCursor).toBeUndefined()
   })
 
-  test('seeks to `until` with a forged cursor and rejects bad dates', async () => {
+  test.each([[502, 'partial_upstream_failure'], [503, 'upstream_unavailable']] as const)('preserves the `until` seek on %i but never switches continuations', async (status, code) => {
     vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', name: 'Ada' })
-    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [mine(1)] })
+    const failure = new ConvertError(status, 'down', code)
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(failure).mockResolvedValue({ results: [mine(1)] })
     await browse({ resource: 'profile', handle: 'ada', until: '2026-03-01', nocache: true })
     const cursor = vi.mocked(fetchFxProfileStatuses).mock.calls[0][1]!
     expect(snowflakeTime(decodeTimelineCursor(cursor)!.sortIndex)).toBe(Date.UTC(2026, 2, 1))
+    expect(fetchFxProfileStatuses).toHaveBeenNthCalledWith(2, 'ada', cursor, 100, { browse: true, withReplies: true, retries: 2 })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(failure)
+    await expect(browse({ resource: 'profile', handle: 'ada', cursor: `profile:${cursor}`, nocache: true })).rejects.toBe(failure)
     await expect(browse({ resource: 'profile', handle: 'ada', until: 'soon', nocache: true })).rejects.toMatchObject({ code: 'invalid_option' })
   })
 })
@@ -690,7 +819,7 @@ test('direct replies have bounded sample semantics, without fake pagination', as
   const result=await browse({resource:'replies',id:'20',limit:100})
   expect(result.posts).toEqual([post])
   expect(result.nextCursor).toBeUndefined()
-  expect(fetchFxConversationReplies).toHaveBeenCalledWith('20','recency',100)
+  expect(fetchFxConversationReplies).toHaveBeenCalledWith('20','recency',100,undefined,true)
   await expect(browse({resource:'replies',id:'20',cursor:'next'})).rejects.toMatchObject({code:'invalid_option'})
 })
 

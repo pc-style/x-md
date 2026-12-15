@@ -10,6 +10,7 @@ interface CacheEnvelope<T> {
   value: T
   expiresAt: number
   storedAt: number
+  retainUntil?: number
 }
 
 const memory = new Map<string, CacheEnvelope<unknown>>()
@@ -87,7 +88,7 @@ function readMemory<T>(key: string): { value: T; status: 'hit' } | undefined {
     touchMemory(key, entry)
     return { value, status: 'hit' }
   }
-  memory.delete(key)
+  if (!entry?.retainUntil || entry.retainUntil <= Date.now()) memory.delete(key)
   return undefined
 }
 
@@ -204,22 +205,45 @@ export async function getCached<T>(key: string): Promise<{ value: T; status: Cac
       return { value: fromDisk, status: 'hit' as const }
     }
 
+    // Keep the expired copy from this lookup so an outage needs no second Redis read.
+    const now = Date.now()
+    const retained = [shared, disk]
+      .filter((entry): entry is CacheEnvelope<T> => !!entry && isTimestamp(entry.retainUntil) && entry.retainUntil > now)
+      .sort((a, b) => b.storedAt - a.storedAt)[0]
+    if (retained && retained.storedAt > (memory.get(key)?.storedAt ?? -1)) {
+      touchMemory(key, retained)
+      pruneMemory()
+    }
     return undefined
   })
 }
 
-export async function setCached<T>(key: string, value: T, ttl = ttlMs()): Promise<void> {
+/** Only for an origin outage. Never extend freshness or republish an expired entry. */
+export function getStale<T>(key: string): { value: T; storedAt: number } | undefined {
+  if (cacheDisabled()) return undefined
+  const entry = memory.get(key) as CacheEnvelope<T> | undefined
+  const now = Date.now()
+  if (entry && isTimestamp(entry.retainUntil) && entry.expiresAt <= now && now < entry.retainUntil) {
+    return { value: entry.value, storedAt: entry.storedAt }
+  }
+}
+
+/** `fetchedAt` dates the value from when its fill began, so stale copies report and age from the upstream read. */
+export async function setCached<T>(key: string, value: T, ttl = ttlMs(), retainMs = 0, fetchedAt = Date.now()): Promise<void> {
+  const now = Date.now()
+  const retainUntil = fetchedAt + retainMs
   const entry: CacheEnvelope<T> = {
     value,
-    storedAt: Date.now(),
-    expiresAt: Date.now() + ttl,
+    storedAt: fetchedAt,
+    expiresAt: now + ttl,
+    retainUntil: retainUntil > now + ttl ? retainUntil : undefined,
   }
 
   touchMemory(key, entry)
   pruneMemory()
   // Both durable writes are best-effort; run them together so a miss does not
   // pay for the Redis round trip and the disk write back to back.
-  await Promise.all([writeShared(key, entry, ttl), writeDisk(key, entry)])
+  await Promise.all([writeShared(key, entry, Math.max(ttl, retainMs)), writeDisk(key, entry)])
 }
 
 export interface WithCacheOptions {
@@ -236,6 +260,8 @@ export interface WithCacheOptions {
   defer?: (write: Promise<void>) => void
   /** Serve a stored entry without waiting on `admission`; only a miss is gated. */
   ungatedHits?: boolean
+  /** Total lifetime including time available only through getStale, decided per value. */
+  retainFor?: (value: unknown) => number | undefined
 }
 
 /**
@@ -283,8 +309,9 @@ export async function withCache<T>(
   if (hit) return hit
 
   const value = await singleFlight(fills, fillKey, async (release) => {
+    const fetchedAt = Date.now()
     const value = await fn()
-    const write = setCached(key, value, ttlFor?.(value) ?? ttlMs())
+    const write = setCached(key, value, ttlFor?.(value) ?? ttlMs(), options.retainFor?.(value), fetchedAt)
     // setCached publishes hot memory synchronously. New callers must read its
     // expiry instead of joining this value while a slow durable write finishes.
     release()

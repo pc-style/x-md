@@ -93,7 +93,7 @@ Limits exist so the service stays responsive, not to meter usage: it is free and
 | `account-ip` | 10 | 900s | client IP | Account-backed feeds (Photos, Videos, Users, and the Latest/Top live fallback), drawn from a shared public pool. |
 | `account-key` | the key's own | 900s | API key | A key holder's account-backed allowance, instead of the public one. |
 
-Cache hits are free: a response served from the application cache never reaches a counter. An uncached search's own response already counts that search, so `r=0` on a success means the next uncached search will be refused. Only the policies that apply to the route you called are advertised, so a profile read reports `api-ip` alone and a search reports three.
+Fresh cache hits are free: a response served from the application cache never reaches a search counter. A stale search page served during an outage (`staleAt`) keeps the charges of the live lookup it replaced. An uncached search's own response already counts that search, so `r=0` on a success means the next uncached search will be refused. Only the policies that apply to the route you called are advertised, so a profile read reports `api-ip` alone and a search reports three.
 
 ### Response headers
 
@@ -154,7 +154,9 @@ Successful post conversions cache for about one hour by default. Profiles cache 
 Deleted or protected posts, missing replies, provider delays, and unavailable media can all reduce the response. A successful response does not guarantee an entire conversation or all matching search results.
 :::
 
-Latest and Top search can fall back to web-indexed snippets. Check `degraded` or `X-Search-Degraded`; snippets may be truncated, contain no metrics, and have different ordering. Photos, Videos, and Users require live search.
+Latest and Top search can fall back to web-indexed snippets. Check `degraded` or `X-Search-Degraded`; snippets may be truncated, contain no metrics, and have different ordering. Photos, Videos, and Users never use web snippets.
+
+During an outage, any search feed can return a cached page less than an hour old. `staleAt` and `X-Search-Stale-At` give the original fetch time. Use `require_live=true` to reject both expired pages and snippets.
 
 ## Public data and privacy
 

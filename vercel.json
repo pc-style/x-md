@@ -354,7 +354,7 @@
         },
         {
           "key": "Access-Control-Expose-Headers",
-          "value": "Retry-After, X-Api-Key-Status, RateLimit, RateLimit-Policy, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, Deprecation, Sunset, Link, Mcp-Session-Id, X-Source, X-Cache, X-Result-Count, X-Search-Degraded, X-Archive-Served, X-Archive-Store"
+          "value": "Retry-After, X-Api-Key-Status, RateLimit, RateLimit-Policy, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, Deprecation, Sunset, Link, Mcp-Session-Id, X-Source, X-Cache, X-Result-Count, X-Search-Degraded, X-Search-Stale-At, X-Archive-Served, X-Archive-Store"
         }
       ]
     }

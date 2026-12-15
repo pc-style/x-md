@@ -12,6 +12,8 @@ export interface Kv {
   get(key: string): Promise<string | null>
   mget(keys: string[]): Promise<(string | null)[]>
   set(key: string, value: string): Promise<void>
+  /** Store `deadline` (epoch ms) unless a later one is already stored; it expires at itself. */
+  setDeadline(key: string, deadline: number): Promise<void>
   del(key: string): Promise<void>
   sadd(key: string, member: string): Promise<void>
   srem(key: string, member: string): Promise<void>
@@ -35,6 +37,12 @@ function redisKv(config: RedisConfig): Kv {
     async set(key, value) {
       await command(['SET', key, value])
     },
+    async setDeadline(key, deadline) {
+      const ttl = Math.ceil(deadline - Date.now())
+      if (ttl <= 0) return
+      // Atomic maximum: a late write of an older deadline must not shorten a newer one.
+      await command(['EVAL', "if tonumber(redis.call('GET', KEYS[1]) or '0') < tonumber(ARGV[1]) then redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) end return 0", 1, key, deadline, ttl])
+    },
     async del(key) {
       await command(['DEL', key])
     },
@@ -51,17 +59,26 @@ function redisKv(config: RedisConfig): Kv {
 }
 
 function memoryKv(): Kv {
-  const strings = new Map<string, string>()
+  const strings = new Map<string, { value: string; expires: number }>()
   const sets = new Map<string, Set<string>>()
+  function read(key: string) {
+    const entry = strings.get(key)
+    if (entry && entry.expires > Date.now()) return entry.value
+    strings.delete(key)
+    return null
+  }
   return {
     async get(key) {
-      return strings.get(key) ?? null
+      return read(key)
     },
     async mget(keys) {
-      return keys.map((key) => strings.get(key) ?? null)
+      return keys.map(read)
     },
     async set(key, value) {
-      strings.set(key, value)
+      strings.set(key, { value, expires: Infinity })
+    },
+    async setDeadline(key, deadline) {
+      if (Number(read(key) ?? 0) < deadline) strings.set(key, { value: String(deadline), expires: deadline })
     },
     async del(key) {
       strings.delete(key)
