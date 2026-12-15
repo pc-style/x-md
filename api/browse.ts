@@ -140,7 +140,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     // the others as this request left them.
     if (error instanceof ConvertError && error.status === 429 && error.policy && error.retryAfter !== undefined) {
       applyExhaustedQuota(res, await settleRequestQuota(quota, scope, quotaCaller), error.policy, error.retryAfter)
-    } else if (scope === 'search' && (!(error instanceof ConvertError) || error.status >= 500)) {
+    } else if (scope === 'search') {
       applyRequestQuota(res, await settleRequestQuota(quota, scope, quotaCaller))
     }
     return sendProblem(res, problemFrom(error, instance), accept, req.method)

@@ -365,7 +365,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
     } catch (error) {
       const { kind, detail } = await classify(error)
       // A rejected query or cursor says nothing about the health of this session.
-      if (kind === 'request') break
+      if (kind === 'request') throw new ConvertError(400, 'The search provider rejected `q` or `cursor`. Check the query and restart without a cursor.', 'invalid_option')
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined

@@ -205,16 +205,16 @@ test('an uncached search reports the search units it just spent', async () => {
   vi.mocked(chargeRequestQuota).mockReset()
 })
 
-test('an unavailable search reports the burst charge and exposes stale timestamps to browsers', async () => {
+test.each([400, 503])('a failed search (%i) reports the burst charge and exposes stale timestamps to browsers', async status => {
   resetRateLimits()
   const actual = await vi.importActual<typeof import('./ratelimit-headers.js')>('./ratelimit-headers.js')
   vi.mocked(chargeRequestQuota).mockImplementation(actual.chargeRequestQuota)
-  vi.mocked(searchFxStatuses).mockRejectedValueOnce(new ConvertError(503, 'down', 'search_unavailable'))
+  vi.mocked(searchFxStatuses).mockRejectedValueOnce(new ConvertError(status, 'failed', status === 400 ? 'invalid_option' : 'search_unavailable'))
   const { req, res } = exchange({ resource: 'search', q: 'down', cursor: 'fxtwitter:page2' }, 'application/json')
   await handler(req, res)
   await resetSearchBreaker()
   vi.mocked(chargeRequestQuota).mockReset()
-  expect(res.statusCode).toBe(503)
+  expect(res.statusCode).toBe(status)
   expect(String(res.getHeader('RateLimit'))).toContain(`"search-ip";r=${SEARCH_IP.quota - 1};`)
   expect(res.getHeader('Access-Control-Expose-Headers')).toContain('X-Search-Stale-At')
 })

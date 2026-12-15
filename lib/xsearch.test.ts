@@ -118,9 +118,9 @@ describe('searchXStatuses', () => {
     expect(fetchSearchTweets).toHaveBeenCalledTimes(4)
   })
 
-  test('a rejected query does not retry or cool down other sessions', async () => {
-    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status: 400 }), {})).mockResolvedValue({ tweets: [] })
-    await expect(searchXStatuses('q', 'latest', 'invalid', 20, 'ip')).rejects.toMatchObject({ status: 503 })
+  test.each([400, 414, 422])('an HTTP %i rejection is a caller error and does not cool down sessions', async status => {
+    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status }), {})).mockResolvedValue({ tweets: [] })
+    await expect(searchXStatuses('q', 'latest', 'invalid', 20, 'ip')).rejects.toMatchObject({ status: 400, code: 'invalid_option' })
     expect(fetchSearchTweets).toHaveBeenCalledTimes(1)
     resetXSessions(sessions)
     await searchXStatuses('ok', 'latest', undefined, 20, 'another')

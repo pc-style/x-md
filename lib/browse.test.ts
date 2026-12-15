@@ -747,10 +747,13 @@ describe('profile pages', () => {
 
   test('seeks to `until` with a forged cursor and rejects bad dates', async () => {
     vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', name: 'Ada' })
-    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [mine(1)] })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(new ConvertError(503, 'down', 'upstream_unavailable')).mockResolvedValue({ results: [mine(1)] })
     await browse({ resource: 'profile', handle: 'ada', until: '2026-03-01', nocache: true })
     const cursor = vi.mocked(fetchFxProfileStatuses).mock.calls[0][1]!
     expect(snowflakeTime(decodeTimelineCursor(cursor)!.sortIndex)).toBe(Date.UTC(2026, 2, 1))
+    expect(fetchFxProfileStatuses).toHaveBeenNthCalledWith(2, 'ada', cursor, 100, { browse: true, withReplies: true, retries: 2 })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(new ConvertError(503, 'down', 'upstream_unavailable'))
+    await expect(browse({ resource: 'profile', handle: 'ada', cursor: `profile:${cursor}`, nocache: true })).rejects.toMatchObject({ status: 503 })
     await expect(browse({ resource: 'profile', handle: 'ada', until: 'soon', nocache: true })).rejects.toMatchObject({ code: 'invalid_option' })
   })
 })

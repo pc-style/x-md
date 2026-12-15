@@ -307,6 +307,7 @@ async function collectProfilePosts(
   handle: string,
   page: number,
   cursor: string | undefined,
+  seek: string | undefined,
   limit: number,
   withReplies: boolean,
   withReposts: boolean,
@@ -323,15 +324,16 @@ async function collectProfilePosts(
   const mixedPrefix = 'profile:mixed:'
   let mixed = withReplies || !!cursor?.startsWith(mixedPrefix)
   const raw = cursor?.startsWith(mixedPrefix) ? cursor.slice(mixedPrefix.length) : cursor?.startsWith('profile:') ? cursor.slice(8) : cursor
-  const position = raw ? splitOffset(raw) : undefined
+  const position = raw ? splitOffset(raw) : seek ? { raw: seek, offset: 0 } : undefined
   const load = (next?: string) => shareBrowseLookup(JSON.stringify(['profile-statuses', handle, next ?? '', mixed]), nocache,
     () => fetchFxProfileStatuses(handle, next, 100, { browse: true, withReplies: mixed, retries: 2 }))
   const list = await collectList(page, position ? { cursor: position.raw, offset: position.offset } : undefined, limit,
     async next => {
       const result = await load(next).catch(error => {
-        if (mixed || next || cursor || !(error instanceof ConvertError && error.code === 'upstream_unavailable')) throw error
+        // A date seek works on either timeline. A continuation belongs to its original timeline.
+        if (mixed || cursor || next !== seek || !(error instanceof ConvertError && error.code === 'upstream_unavailable')) throw error
         mixed = true
-        return load()
+        return load(next)
       })
       const results = result.results.filter(keep)
       // A recent reply can pull its older parent to the top of the mixed page.
@@ -524,8 +526,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         if (!(error instanceof ConvertError && error.code === 'firecrawl_unavailable')) throw error
       }
     }
-    // No other tier was there to check FxTwitter's empty answer, so it stands. If
-    // one was there and failed too, nothing shows the query matches nothing: 503.
+    // Without a retained page or another source, accept the ambiguous empty answer.
+    // If another live source failed too, report the outage instead.
     if (fxNoTimeline && outage === fxNoTimeline) return { resource, posts: [], query: typed, feed, page, limit, source: 'fxtwitter' }
     throw outage ?? new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
   }
@@ -545,7 +547,7 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     const profileLookup = shareBrowseLookup(JSON.stringify(['profile', handle]), truthy(input.nocache), () => fetchFxProfile(handle))
     const listLookup = input.include_posts === false || input.include_posts === 'false' || input.include_posts === '0'
       ? Promise.resolve({ results: [] } as FxListResponse<FxTweet>)
-      : collectProfilePosts(handle, page, input.cursor ?? (until ? cursorAt(until) : undefined), limit, withReplies, withReposts, truthy(input.nocache))
+      : collectProfilePosts(handle, page, input.cursor ?? undefined, until ? cursorAt(until) : undefined, limit, withReplies, withReposts, truthy(input.nocache))
     // Even two deployments can miss the same profile while serving its posts.
     // An explicit suspension or deletion still wins over stale timeline data.
     void listLookup.catch(() => {})
