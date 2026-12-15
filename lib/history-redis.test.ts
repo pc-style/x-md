@@ -13,7 +13,7 @@ vi.mock('./import.js', async () => {
 import { importProfilePosts } from './import.js'
 import { fetchFxProfile, fetchFxProfileStatuses, type FxTweet } from './fxtwitter.js'
 import { decodeTimelineCursor, encodeTimelineCursor } from './fx-cursor.js'
-import { importWithHistory, resetHistoryStore } from './history.js'
+import { ARCHIVE_TTL_SECONDS, importWithHistory, readHistoryIndex, resetHistoryStore } from './history.js'
 
 const HOUR = 3_600_000
 const NOW = Date.UTC(2026, 8, 9, 12)
@@ -26,6 +26,7 @@ function fakeUpstash() {
   const strings = new Map<string, string>()
   const hashes = new Map<string, Map<string, string>>()
   const zsets = new Map<string, Map<string, number>>()
+  const ttls = new Map<string, number>()
   const hash = (key: string) => hashes.get(key) ?? hashes.set(key, new Map()).get(key)!
   const zset = (key: string) => zsets.get(key) ?? zsets.set(key, new Map()).get(key)!
   const run = (command: (string | number)[]): unknown => {
@@ -34,6 +35,8 @@ function fakeUpstash() {
       case 'SET': if (strings.has(args[0])) return null; strings.set(args[0], args[1]); return 'OK'
       case 'EVAL': if (args[0].includes('ZREMRANGEBYSCORE')) return 1; if (strings.get(args[2]) === args[3]) strings.delete(args[2]); return 1
       case 'ZREM': return 1
+      case 'DEL': return args.filter((key) => [strings, hashes, zsets].some((store) => store.delete(key))).length
+      case 'EXPIRE': if (!strings.has(args[0]) && !hashes.has(args[0]) && !zsets.has(args[0])) return 0; ttls.set(args[0], Number(args[1])); return 1
       case 'HGETALL': return [...(hashes.get(args[0]) ?? [])].flat()
       case 'HSET': { const h = hash(args[0]); for (let i = 1; i < args.length; i += 2) h.set(args[i], args[i + 1]); return 1 }
       case 'HMGET': return args.slice(1).map((field) => hashes.get(args[0])?.get(field) ?? null)
@@ -52,7 +55,7 @@ function fakeUpstash() {
     }
   }
   const fetch = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify((JSON.parse(String(init?.body)) as (string | number)[][]).map((command) => ({ result: run(command) })))))
-  return { fetch, hashes, zsets }
+  return { fetch, hashes, zsets, ttls }
 }
 
 let upstash: ReturnType<typeof fakeUpstash>
@@ -96,6 +99,40 @@ test('a warm Redis archive answers with the stored order, the walk laid over a b
   expect(reads).toHaveLength(2)
   expect(reads[0]).toContain('"LIMIT",0,6')
   expect(reads[1]).toContain('"LIMIT",6,6')
+})
+
+test('every import restarts the archive expiry, including one the archive answers alone', async () => {
+  const posts = Array.from({ length: 3 }, (_, i) => post(NOW - (i + 1) * 60_000))
+  vi.mocked(importProfilePosts).mockImplementation(async () => ({ profile: { screen_name: 'ada' }, posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 1, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } }))
+  const archive = ['hist:ada:index', 'hist:ada:ids', 'hist:ada:posts']
+  const ttls = () => archive.map((key) => upstash.ttls.get(key))
+
+  await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  expect(ttls()).toEqual([ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS])
+
+  // Days later, nearly expired. Looking at the index (`index=true`) is not an import.
+  for (const key of archive) upstash.ttls.set(key, 60)
+  expect((await readHistoryIndex('ada'))?.count).toBe(3)
+  expect(ttls()).toEqual([60, 60, 60])
+
+  // A fully covered request walks nothing and writes nothing, and still renews.
+  upstash.fetch.mockClear()
+  const again = await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  expect(again.meta.archive.walked).toEqual([])
+  expect(upstash.fetch.mock.calls.some(([, init]) => /"(HSET|ZADD)"/.test(String(init?.body)))).toBe(false)
+  expect(ttls()).toEqual([ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS, ARCHIVE_TTL_SECONDS])
+})
+
+test('an index whose posts expired first is not trusted', async () => {
+  const posts = Array.from({ length: 3 }, (_, i) => post(NOW - (i + 1) * 60_000))
+  vi.mocked(importProfilePosts).mockImplementation(async () => ({ profile: { screen_name: 'ada' }, posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 1, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } }))
+  await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  // The posts reached their deadline between the index renewal and theirs.
+  upstash.zsets.delete('hist:ada:ids')
+  upstash.hashes.delete('hist:ada:posts')
+  const again = await importWithHistory({ handle: 'ada', until: new Date(NOW), maxPosts: 50 })
+  expect(again.meta.archive.walked).toEqual(['refresh'])
+  expect(again.posts).toHaveLength(3)
 })
 
 test('a failed archive write holds the handle lock until every chunk it sent has landed', async () => {

@@ -47,7 +47,7 @@ response: `{ "profile": {...}, "posts": [...], "meta": {...} }`
 
 ## the archive, and how to use it well
 
-the service stores what it walks per handle. the next import of that handle only fetches the gap (newer than the archive, or older when `since` moves back), then serves everything from the archive. that is why:
+the service stores what it walks per handle, for 90 days after the last import of that handle. the next import of that handle only fetches the gap (newer than the archive, or older when `since` moves back), then serves everything from the archive. that is why:
 
 - repeat requests can reuse archived posts; timing depends on the account, requested range, upstream health and missing coverage
 - for an onboarding slider (3 months → 1 year → everything), just call again with the wider `since`; only the extra months are walked
