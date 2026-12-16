@@ -34,7 +34,8 @@ cost of cold misses.
    into `workers/mirror/dist/origin.js` before packaging the edge entry point.
    The default target is staging. Production requires `--env production`.
 2. Check the Cloudflare account, existing Cloudflare for SaaS routes in
-   `pcstyle.dev`, `ASSETS` routing settings, and `FX` service binding. Carry over
+   `pcstyle.dev`, `ASSETS` routing settings, and `FX` service binding. Both Worker
+   environments bind `FX` to the `production` environment of `xmd-fx`. Carry over
    the existing Worker secrets for each environment separately:
    `FIRECRAWL_API_KEY`, `KV_REST_API_TOKEN`, `KV_REST_API_URL`, `X_MD_ADMIN_TOKEN`,
    and `X_SEARCH_SESSIONS_JSON`. Production also needs `POSTHOG_PROJECT_TOKEN`
