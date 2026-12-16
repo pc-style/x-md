@@ -8,7 +8,7 @@ workers_dev = true
 preview_urls = false
 send_metrics = false
 minify = true
-services = [{ binding = "FX", service = "xmd-fx" }]
+services = [{ binding = "FX", service = "xmd-fx", environment = "production" }]
 find_additional_modules = true
 rules = [{ type = "ESModule", globs = ["dist/origin.js"], fallthrough = false }]
 
@@ -35,7 +35,7 @@ FXTWITTER_BROWSE_FALLBACK = "https://api.fxtwitter.com"
 name = "x-md-production"
 workers_dev = false
 preview_urls = false
-services = [{ binding = "FX", service = "xmd-fx" }]
+services = [{ binding = "FX", service = "xmd-fx", environment = "production" }]
 
 [env.production.vars]
 VERCEL_ENV = "production"
