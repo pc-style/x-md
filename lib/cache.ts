@@ -217,6 +217,18 @@ interface SnapshotFallback<T> {
   derive: (full: T) => T | undefined
 }
 
+// Keep the newest expired copy so an outage needs no second Redis read.
+function retainNewest<T>(key: string, shared?: CacheEnvelope<T>, disk?: CacheEnvelope<T>): void {
+  const now = Date.now()
+  const retained = [shared, disk]
+    .filter((entry): entry is CacheEnvelope<T> => !!entry && isTimestamp(entry.retainUntil) && entry.retainUntil > now)
+    .sort((a, b) => b.storedAt - a.storedAt)[0]
+  if (retained && retained.storedAt > (memory.get(key)?.storedAt ?? -1)) {
+    touchMemory(key, retained)
+    pruneMemory()
+  }
+}
+
 export async function getCached<T>(key: string, fallback?: SnapshotFallback<T>): Promise<{ value: T; status: CacheStatus } | undefined> {
   const mem = readMemory<T>(key)
   if (mem) return mem
@@ -243,7 +255,7 @@ export async function getCached<T>(key: string, fallback?: SnapshotFallback<T>):
         pruneMemory()
         const value = fallback.derive(entry.value)
         if (value !== undefined) return { value, status: 'hit' as const }
-      }
+      } else retainNewest(fallback.key, full, entry)
     }
     const disk = await readDisk<T>(key)
     const fromDisk = readEnvelope(disk)
@@ -253,15 +265,7 @@ export async function getCached<T>(key: string, fallback?: SnapshotFallback<T>):
       return { value: fromDisk, status: 'hit' as const }
     }
 
-    // Keep the expired copy from this lookup so an outage needs no second Redis read.
-    const now = Date.now()
-    const retained = [shared, disk]
-      .filter((entry): entry is CacheEnvelope<T> => !!entry && isTimestamp(entry.retainUntil) && entry.retainUntil > now)
-      .sort((a, b) => b.storedAt - a.storedAt)[0]
-    if (retained && retained.storedAt > (memory.get(key)?.storedAt ?? -1)) {
-      touchMemory(key, retained)
-      pruneMemory()
-    }
+    retainNewest(key, shared, disk)
     return undefined
   })
 }

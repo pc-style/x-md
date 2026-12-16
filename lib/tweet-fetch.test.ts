@@ -265,6 +265,35 @@ describe('fetchPosts provider fallbacks', () => {
     expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
   })
 
+  test.each([
+    ['2115121451913056655', '2115106580375146967', 'off'],
+    ['2129907625684865481', '2129900075510108490', 'full'],
+  ] as const)('resolves repost %s to the original confirmed by syndication', async (requested, id, mode) => {
+    const original = { id, url: `https://x.com/alice/status/${id}`, text: 'original', reposted_by: { id: '1084576391847399429' } }
+    vi.mocked(fetchFxFullThread).mockResolvedValue([original])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id, text: 'preview' })
+    expect(await fetchPosts('i', requested, mode)).toEqual({
+      source: 'fxtwitter', tweets: [{ ...original, context: 'post' }],
+    })
+  })
+
+  test.each([
+    [null, '456', '456'],
+    [{ id: '7' }, '789', '456'],
+    [{ id: '7' }, '456', '789'],
+  ] as const)('rejects unproven reposts (marker %j, permalink %s, syndication %s)', async (reposted_by, linked, confirmed) => {
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '456', url: `https://x.com/alice/status/${linked}`, reposted_by })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: confirmed, text: 'wrong post' })
+    await expect(fetchPosts('i', '999', 'off')).rejects.toMatchObject({ code: 'syndication_mismatched_post' })
+  })
+
+  test('does not return a repost when syndication says the post is gone', async () => {
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '456', url: 'https://x.com/alice/status/456', reposted_by: { id: '7' } })
+    vi.mocked(fetchSyndicationStatus).mockRejectedValue(new ConvertError(404, 'gone', 'syndication_empty'))
+    await expect(fetchPosts('i', '999', 'off')).rejects.toMatchObject({ status: 404, code: 'syndication_empty' })
+  })
+
   test('fails when neither provider proves the requested identity', async () => {
     vi.mocked(fetchFxStatus).mockResolvedValue({ id: '123', url: 'https://x.com/bob/status/456' })
     vi.mocked(fetchSyndicationStatus).mockResolvedValue({ text: 'unknown post' })

@@ -178,6 +178,19 @@ test('a wrapped request sends its completion events in the same batch as the res
   expect(events('request_completed')[0]).toMatchObject({ limit_type: 'ip', policy: 'search-ip', feed_type: 'latest', has_query: false })
 })
 
+test('a recovered shared throttle is distinguishable from a rejected caller without another event', async () => {
+  const { req, res } = exchange({ resource: 'search', via: 'route' })
+  await withServerEvents('browse', () => {
+    trackRequest(req, res, 'browse', 'search')
+    trackRateLimit('global', 'account-ip', 'paced')
+    trackResult({ posts: [{}], staleAt: '2026-12-16T00:00:00Z' })
+    res.statusCode = 200
+    res.emit('finish')
+  })(req, res)
+  await flush()
+  expect(events('request_completed')).toEqual([expect.objectContaining({ limit_type: 'global', pool_state: 'paced', stale_recovery: true })])
+})
+
 test('unsampled requests skip endpoint_called and cache events but keep the rest', async () => {
   vi.mocked(Math.random).mockReturnValue(0.1)
   const { req, res } = exchange({ resource: 'profile', via: 'route' })

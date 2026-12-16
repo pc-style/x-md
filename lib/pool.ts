@@ -130,11 +130,13 @@ export interface PoolSnapshot {
   keysReserved: number
   publicCap: number
   publicUsed: number
+  previousPublicUsed: number
   publicRemaining: number
   keys: KeyShare[]
 }
 
-let snapshotCache: { value: PoolSnapshot; at: number; capacity: number; bucket: number } | undefined
+interface SessionBudget { ready: string[]; budget: number }
+let snapshotCache: { value: PoolSnapshot; at: number; capacity: number; bucket: number; ready: string } | undefined
 
 /** Test/admin hook: drop cached settings and snapshot. */
 export function resetPool(): void {
@@ -146,15 +148,16 @@ export function resetPool(): void {
  * Current split of the pool. Cached briefly per process: it costs a key listing
  * plus one counter read, and a few seconds of staleness is harmless here.
  */
-export async function poolSnapshot(capacity: number, windowSec: number): Promise<PoolSnapshot> {
+export async function poolSnapshot(capacity: number, windowSec: number, sessions?: SessionBudget): Promise<PoolSnapshot> {
   const now = Date.now()
   const { bucket } = windowClock(windowSec, now)
+  const ready = JSON.stringify(sessions ?? null)
   // Never serve a snapshot across a window boundary: the counters it was built from have rolled over.
-  if (snapshotCache && snapshotCache.capacity === capacity && snapshotCache.bucket === bucket && now - snapshotCache.at < SNAPSHOT_TTL_MS) {
+  if (snapshotCache && snapshotCache.capacity === capacity && snapshotCache.ready === ready && snapshotCache.bucket === bucket && now - snapshotCache.at < SNAPSHOT_TTL_MS) {
     return snapshotCache.value
   }
-  const value = await computeSnapshot(capacity, windowSec, now)
-  snapshotCache = { value, at: now, capacity, bucket }
+  const value = await computeSnapshot(capacity, windowSec, now, sessions)
+  snapshotCache = { value, at: now, capacity, bucket, ready }
   return value
 }
 
@@ -164,12 +167,12 @@ export async function poolSnapshot(capacity: number, windowSec: number): Promise
  * wait for the records. This runs inside a public search's admission, so each
  * hop it saves comes straight off that request's latency.
  */
-async function computeSnapshot(capacity: number, windowSec: number, now: number): Promise<PoolSnapshot> {
+async function computeSnapshot(capacity: number, windowSec: number, now: number, sessions?: SessionBudget): Promise<PoolSnapshot> {
   const [settings, ids] = await Promise.all([getPoolSettings(), listApiKeyIds()])
   const clock = windowClock(windowSec, now)
   const [records, counts, imports] = await Promise.all([
     getApiKeys(ids),
-    peekRateLimit([ACCOUNT_PUBLIC_COUNTER, ...ids.map(accountKeyKey)], windowSec),
+    peekRateLimit([ACCOUNT_PUBLIC_COUNTER, ...ids.map(accountKeyKey), ...(sessions?.ready ?? [])], windowSec),
     peekRateLimit(ids.map(importKeyKey), IMPORT_KEY.windowSec),
   ])
   const publicUsed = counts.current[0] ?? 0
@@ -193,6 +196,12 @@ async function computeSnapshot(capacity: number, windowSec: number, now: number)
 
   const keysUsed = keys.reduce((sum, k) => sum + k.used, 0)
   const keysReserved = keys.reduce((sum, k) => sum + k.reserved, 0)
+  if (sessions) {
+    // A retry spends a second session slot but only one caller charge. Count
+    // already served callers once, then add only slots we can still dispatch.
+    const available = sessions.ready.reduce((sum, _, i) => sum + Math.max(0, sessions.budget - (counts.current[1 + ids.length + i] ?? 0)), 0)
+    capacity = Math.min(capacity, publicUsed + keysUsed + available)
+  }
   const publicCap = Math.max(0, capacity - keysUsed - keysReserved)
   return {
     capacity,
@@ -204,6 +213,7 @@ async function computeSnapshot(capacity: number, windowSec: number, now: number)
     keysReserved,
     publicCap,
     publicUsed,
+    previousPublicUsed: counts.previous[0] ?? 0,
     publicRemaining: Math.max(0, publicCap - publicUsed),
     keys,
   }

@@ -626,7 +626,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   // cache, and each resource ignores the others' parameters, so neither may
   // split one result across entries. X handles are case-insensitive.
   const search = resource === 'search'
-  const key = buildCacheKey({
+  const parts = {
     v: resource === 'profile' ? 9 : 8,
     resource,
     id: resource === 'replies' ? input.id ?? '' : '',
@@ -642,7 +642,8 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     cursor: input.cursor ?? '',
     page,
     limit,
-  })
+  }
+  const key = buildCacheKey(parts)
   // Search admission is caller-specific. Share settled cached content as before,
   // but never share a pending quota failure between different callers.
   const caller = input.caller ?? { kind: 'public', ip: input.ip ?? undefined }
@@ -650,10 +651,14 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     ? JSON.stringify([caller.kind, caller.kind === 'key' ? caller.id : caller.ip ?? ''])
     : undefined
   const allowStale = search && !truthy(input.require_live) && !truthy(input.nocache)
+  const liveKey = allowStale ? buildCacheKey({ ...parts, require_live: 1 }) : undefined
   const servable = (value: BrowsePayload) => !value.degraded && !value.warnings?.length && !!(value.posts?.length || value.users?.length)
   const retainedPage = () => {
-    const stale = allowStale ? getStale<BrowsePayload>(key) : undefined
-    return stale && servable(stale.value) ? stale : undefined
+    if (!liveKey) return undefined
+    const ordinary = getStale<BrowsePayload>(key)
+    const live = getStale<BrowsePayload>(liveKey)
+    const newest = live && (!ordinary || live.storedAt > ordinary.storedAt) ? live : ordinary
+    return newest && servable(newest.value) ? newest : undefined
   }
   const cached = await withCache(
     key,
@@ -664,7 +669,12 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     // The in-process copy is stored at once; the shared write is best-effort
     // and nothing in this response depends on it, so the caller does not wait
     // out its round trip. waitUntil keeps the function alive until it lands.
-    { admission: admitted, defer: waitUntil, ungatedHits: options.serveHits, retainFor: allowStale ? (value) => (servable(value as BrowsePayload) ? SEARCH_RETENTION_MS : undefined) : undefined },
+    {
+      admission: admitted, defer: waitUntil, ungatedHits: options.serveHits,
+      // Ordinary searches may reuse live-only results, never the other way around.
+      fallback: liveKey ? { key: liveKey, derive: value => servable(value) ? value : undefined } : undefined,
+      retainFor: search ? (value) => (servable(value as BrowsePayload) ? SEARCH_RETENTION_MS : undefined) : undefined,
+    },
   ).catch((error: unknown) => {
     const outage = error instanceof SharedSearchCapacityError || (error instanceof ConvertError && error.code === 'search_unavailable')
     if (!allowStale || !outage) throw error
