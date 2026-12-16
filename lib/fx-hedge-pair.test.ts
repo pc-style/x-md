@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { ConvertError, providerNotFoundResolution } from './errors.js'
 
 // Two bases: the smallest pool that can hedge, and the one where the rotation
 // comes straight back to the base already asked once the other is cooling.
@@ -41,6 +42,20 @@ test('an ambiguous conversation miss tries the other base, but a private post do
   await expect(fetchFxConversationReplies('20', 'likes', 10, undefined, true)).resolves.toMatchObject([{ id: '21' }])
   await expect(fetchFxConversationReplies('22', 'likes', 10, undefined, true)).rejects.toMatchObject({ code: 'private_tweet' })
   expect(fetcher.mock.calls.map(([url]) => new URL(url).host)).toEqual(['fx-a.example', 'fx-b.example', 'fx-a.example'])
+})
+
+test('a final status miss retains the earlier backup thread outage without changing retries', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 200 }))
+    .mockResolvedValueOnce(Response.json({ code: 503 }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ code: 404 }, { status: 404 }))
+  vi.stubGlobal('fetch', fetcher)
+  const error: unknown = await fetchFxThread('20').catch(error => error)
+  expect(error).toMatchObject({ status: 404, code: 'not_found' })
+  expect(error instanceof ConvertError && providerNotFoundResolution(error)).toBe('provider_unavailable')
+  expect(fetcher.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/2/thread/20', '/2/thread/20', '/2/status/20',
+  ])
 })
 
 test('a search outage leaves the same base available for profile reads', async () => {

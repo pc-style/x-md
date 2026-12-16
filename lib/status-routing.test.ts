@@ -28,6 +28,17 @@ vi.mock('./tweet-fetch.js', () => ({
 const canonicalUrl = 'https://x.com/motiondotdev/status/1998744066419302490'
 const routes = convertRewrites(config.rewrites)
 
+test.each([
+  ['/jack/status/20/photo/1/', 'permalink'],
+  ['/api/v1/posts?handle=jack&id=20', 'api_v1'],
+  ['/api/convert?via=route', 'legacy_alias'],
+])('sets the internal conversion surface from %s, not a caller header', (path, surface) => {
+  const response = middleware(new Request(`https://mdfromx.com${path}`, { headers: { 'x-xmd-conversion-surface': 'spoofed' } }))
+  expect(response.headers.get('x-middleware-next')).toBe('1')
+  expect(response.headers.get('x-middleware-request-x-xmd-conversion-surface')).toBe(surface)
+  expect(response.headers.has('x-xmd-conversion-surface')).toBe(false)
+})
+
 describe('status permalink routing', () => {
   test.each(['', '/', '/video/1?s=46', '/video/1/?s=46', '/photo/2', '/photo/2/'])('serves %s through production, local, and API URL paths', async (suffix) => {
     const url = new URL(canonicalUrl + suffix)

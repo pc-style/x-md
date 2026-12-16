@@ -5,6 +5,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { waitUntil } from '@vercel/functions'
 import { wantsJson } from './http.js'
 import type { CacheStatus } from './cache.js'
+import type { ConversionSurface } from './conversion-surface.js'
+import type { NotFoundResolution } from './errors.js'
 import type { FxTweet, FxMediaItem } from './fxtwitter.js'
 import type { FetchSource } from './tweet-fetch.js'
 
@@ -15,6 +17,9 @@ interface MarkdownConversion {
   source?: FetchSource
   cache?: CacheStatus
   degraded?: true
+  surface?: ConversionSurface
+  rejectReason?: 'invalid_key' | 'key_required' | 'key_store_unavailable'
+  notFoundResolution?: NotFoundResolution
 }
 
 interface Context {
@@ -115,8 +120,8 @@ function capture(event: string, properties: Properties, state = context.getStore
   else state.queue.push(queued)
 }
 
-export function trackMarkdownConversion(): MarkdownConversion {
-  const conversion: MarkdownConversion = { stage: 'request' }
+export function trackMarkdownConversion(surface?: ConversionSurface): MarkdownConversion {
+  const conversion: MarkdownConversion = { stage: 'request', surface }
   const state = context.getStore()
   if (state) state.markdownConversion = conversion
   return conversion
@@ -144,20 +149,48 @@ export function onResponseEnd(res: ServerResponse, finish: () => void, abort: ()
   res.once('close', close)
 }
 
-export function markdownConversionEvent(conversion: MarkdownConversion, status: number | null, viaCloudflare: boolean, edgeHit = false): ServerEvent {
-  const { stage, source, cache, degraded } = conversion
+function conversionFailure(stage: MarkdownConversion['stage'], status: number | null, code: string | null) {
+  if (status === null || code === 'internal_error') return 'internal'
+  switch (code) {
+    case 'invalid_key':
+    case 'unauthorized': return 'auth_rejected'
+    case 'rate_limited': return 'rate_limited'
+    case 'not_found':
+    case 'private_tweet':
+    case 'syndication_error':
+    case 'syndication_empty':
+      if (stage === 'fetch' && status === 404) return 'upstream_not_found'
+      break
+    case 'upstream_rate_limited':
+    case 'upstream_error':
+    case 'partial_upstream_failure':
+    case 'upstream_unavailable':
+    case 'search_unavailable': return 'upstream_unavailable'
+  }
+  if (stage === 'fetch' && status === 404) return 'upstream_not_found'
+  if (stage === 'fetch' && status >= 500) return 'upstream_unavailable'
+  return status >= 400 && status < 500 ? 'client_error' : 'internal'
+}
+
+export function markdownConversionEvent(conversion: MarkdownConversion, status: number | null, viaCloudflare: boolean, edgeHit = false, problemCode: string | null = null): ServerEvent {
+  const { stage, source, cache, degraded, surface, rejectReason, notFoundResolution } = conversion
+  const outcome = status !== 200 || stage !== 'complete' ? 'error' : degraded ? 'degraded' : 'full'
   return serverEvent('markdown_conversion_completed', {
     route: 'convert',
-    outcome: status !== 200 || stage !== 'complete' ? 'error' : degraded ? 'degraded' : 'full',
+    outcome,
     stage, source: source ?? null, cache: cache ?? null, status,
+    surface: surface ?? null,
+    failure_class: outcome === 'error' ? conversionFailure(stage, status, problemCode) : outcome === 'degraded' ? 'incomplete' : null,
+    reject_reason: rejectReason ?? null,
+    not_found_resolution: status === 404 ? notFoundResolution ?? null : null,
     origin_backend: edgeHit || process.env.XMD_WORKER === '1' ? 'cloudflare' : 'vercel',
     edge_hint: viaCloudflare ? 'cloudflare' : null,
     edge_hit: edgeHit,
   })
 }
 
-function captureMarkdownConversion(state: Context, req: VercelRequest, status: number | null): void {
-  if (state.markdownConversion) state.queue.push(markdownConversionEvent(state.markdownConversion, status, Boolean(req.headers['cf-ray'])))
+function captureMarkdownConversion(state: Context, req: VercelRequest, res: VercelResponse, status: number | null): void {
+  if (state.markdownConversion) state.queue.push(markdownConversionEvent(state.markdownConversion, status, Boolean(req.headers['cf-ray']), false, notedErrorCode(res)))
 }
 
 /**
@@ -328,11 +361,11 @@ export function withServerEvents(handlerKind: 'convert' | 'browse' | 'import' | 
       }
       waitUntil(new Promise<void>(resolve => {
         const close = () => {
-          captureMarkdownConversion(state, req, null)
+          captureMarkdownConversion(state, req, res, null)
           void flush(state).then(() => resolve())
         }
         const finish = () => {
-          captureMarkdownConversion(state, req, res.statusCode)
+          captureMarkdownConversion(state, req, res, res.statusCode)
           if (aggregate && resource) capture('batch_browse_called', { resource, format, result_count: state.resultCount, has_cursor: Boolean(param('cursor')) }, state)
           if (state.route === 'search') {
             const feed = param('feed').toLowerCase()
