@@ -21,7 +21,7 @@ import type { FxAuthor, FxListResponse, FxTweet } from './fxtwitter.js'
 import { kv } from './kv.js'
 import { poolSnapshot, resetPool, type PoolSnapshot } from './pool.js'
 import { ACCOUNT_IP, ACCOUNT_KEY_NAME, ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
-import { rateLimit, refundRateLimit } from './ratelimit.js'
+import { rateLimit, refundRateLimit, windowClock } from './ratelimit.js'
 
 export interface XSession {
   id: string
@@ -62,6 +62,8 @@ function normalizeCaller(caller?: SearchCaller | string): SearchCaller | undefin
 }
 
 let states: SessionState[] | undefined
+// Stagger cold instances and rotate warm ones instead of draining session 0 first.
+let nextSession = Math.floor(Math.random() * 0x100000000)
 
 function parseSessions(raw: string, origin: string): XSession[] {
   let parsed: unknown
@@ -269,7 +271,10 @@ export function defaultKeyLimitPer15m(): number {
 
 /** Live split of the pool between key reservations and the public (see `pool.ts`). */
 export function searchPoolSnapshot(): Promise<PoolSnapshot> {
-  return poolSnapshot(poolCapacityPer15m(), ACCOUNT_WINDOW_SEC)
+  const now = Date.now()
+  const sessions = sessionStates()
+  const ready = sessions.filter(state => readyAt(state) <= now).map(state => `xsearch:session:${state.session.id}`)
+  return poolSnapshot(sessions.length * BUDGET_PER_SESSION, ACCOUNT_WINDOW_SEC, { ready, budget: BUDGET_PER_SESSION })
 }
 
 /**
@@ -277,12 +282,28 @@ export function searchPoolSnapshot(): Promise<PoolSnapshot> {
  * (store outage) we fall back to the full pool rather than blocking everyone;
  * the per-session budgets still protect the accounts.
  */
-async function publicCapNow(): Promise<number> {
+async function publicCapNow(): Promise<{ limit: number; retryAfter?: number } | undefined> {
   try {
-    return (await searchPoolSnapshot()).publicCap
+    const { capacity, publicCap, publicUsed, previousPublicUsed } = await searchPoolSnapshot()
+    if (!capacity) return undefined
+    if (publicUsed >= publicCap) return { limit: publicCap }
+    // After a busy window, keep up to the last fifth for later arrivals.
+    // Release one slice per minute, including the last slice at minute 14.
+    const burst = Math.max(ACCOUNT_IP.quota, Math.ceil(publicCap * 0.8))
+    const held = Math.min(publicCap, previousPublicUsed) - burst
+    if (held > 0) {
+      const { elapsedSec } = windowClock(ACCOUNT_WINDOW_SEC)
+      const minutes = ACCOUNT_WINDOW_SEC / 60 - 1
+      const released = Math.floor(held * Math.floor(elapsedSec / 60) / minutes)
+      const limit = publicCap - held + released
+      // A cooldown can shrink the cap below the number already served.
+      const needed = Math.max(publicUsed, limit) + 1 - (publicCap - held)
+      if (released < held) return { limit, retryAfter: Math.ceil(needed * minutes / held) * 60 - elapsedSec }
+    }
+    return { limit: publicCap }
   } catch (error) {
     console.warn(`[xsearch] pool snapshot failed, using full capacity for public: ${String(error).slice(0, 120)}`)
-    return poolCapacityPer15m()
+    return { limit: poolCapacityPer15m() }
   }
 }
 
@@ -316,7 +337,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
   const now = Date.now()
   const candidates = sessionStates()
     .filter((state) => readyAt(state) <= now)
-    .sort((a, b) => readyAt(a) - readyAt(b))
+  if (candidates.length > 1) candidates.push(...candidates.splice(0, nextSession++ % candidates.length))
 
   // Charge the caller once per search (numbered page walks call this once per page).
   // Checked before any account budget so rejected callers cannot consume account quota.
@@ -336,12 +357,17 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       // Shared public cap: whatever the pool has left after key usage and reservations.
       // Refund both counters on reject so retries do not burn capacity that keys release later in the window.
       // Read the split only after the per-IP charge, so key usage that lands meanwhile shrinks the cap.
-      const shared = await rateLimit(ACCOUNT_PUBLIC_COUNTER, await publicCapNow(), ACCOUNT_WINDOW_SEC, true, true)
+      const cap = await publicCapNow()
+      if (!cap) {
+        await refundRateLimit(ipKey, ACCOUNT_WINDOW_SEC, fair.bucket)
+        throw new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
+      }
+      const shared = await rateLimit(ACCOUNT_PUBLIC_COUNTER, cap.limit, ACCOUNT_WINDOW_SEC, true, true)
       if (!shared.allowed) {
-        trackRateLimit('global', ACCOUNT_IP.name)
+        trackRateLimit('global', ACCOUNT_IP.name, cap.retryAfter ? 'paced' : 'exhausted')
         await refundRateLimit(ipKey, ACCOUNT_WINDOW_SEC, fair.bucket)
         // Reported against the caller's own per-IP policy: the shared pool's level is fleet health, not a personal quota.
-        throw new SharedSearchCapacityError(429, 'Public search capacity is used up for this window. Retry after it resets.', 'rate_limited', shared.retryAfter, ACCOUNT_IP.name)
+        throw new SharedSearchCapacityError(429, 'Public search capacity is temporarily unavailable. Retry after the indicated delay.', 'rate_limited', cap.retryAfter ?? shared.retryAfter, ACCOUNT_IP.name)
       }
       charges.push([ACCOUNT_PUBLIC_COUNTER, shared.bucket])
     }

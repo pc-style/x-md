@@ -191,11 +191,11 @@ function withSourceUrls(tweet: FxTweet, fallback?: string): FxTweet {
   return { ...tweet, url, quote: tweet.quote ? withSourceUrls(tweet.quote) : undefined }
 }
 
-function limitPostsByRole(posts: FxTweet[], requestedId: string, limit: number): FxTweet[] {
+function limitPostsByRole(posts: FxTweet[], limit: number): FxTweet[] {
   if (posts.length <= limit) return posts
-  const focalIndex = posts.findIndex((post) => post.id === requestedId)
+  const focalIndex = posts.findIndex((post) => post.context === 'post')
   const candidates = posts.map((post, index) => ({ post, index, priority:
-    post.id === requestedId ? 0 : post.context === 'parent' || post.context === 'thread' ? 1 : 2,
+    index === focalIndex ? 0 : post.context === 'parent' || post.context === 'thread' ? 1 : 2,
   }))
   candidates.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority
@@ -238,7 +238,7 @@ function renderSnapshot(
   let posts = tweets
   let gaps = snapshot.gaps
   if (thread.mode === 'full' && posts.length > thread.limit) {
-    posts = limitPostsByRole(posts, id, thread.limit)
+    posts = limitPostsByRole(posts, thread.limit)
     gaps = [...new Set(posts.flatMap(postGaps))]
     if (validateHidden) {
       const visible = new Set(posts)
@@ -340,11 +340,11 @@ export async function convertTweet(input: ConvertInput, options: ConvertOptions 
       key: buildCacheKey({ ...identity, thread: 'full', context: 'full', replies: 'top' }),
       derive({ repliesUnavailable: _ignored, ...full }) {
         if (full.source !== 'fxtwitter' || full.gaps?.length) return undefined
-        const focal = full.tweets.find(post => post.id === id && post.context === 'post')
-        if (!focal) return undefined
+        const focal = full.tweets.find(post => post.context === 'post')
+        if (!focal?.id) return undefined
         if (thread.mode === 'off') return { ...full, tweets: [focal] }
         const posts = full.tweets.filter(post => post.context !== 'reply')
-        return { ...full, tweets: context === 'thread' ? focalAuthorThread(posts, id, handle) : posts }
+        return { ...full, tweets: context === 'thread' ? focalAuthorThread(posts, focal.id, handle) : posts }
       },
     } : undefined,
   })

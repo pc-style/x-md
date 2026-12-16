@@ -496,6 +496,22 @@ describe('cache lookup and admission', () => {
     expect(await browse({ resource: 'search', q: 'X-MD', ip: '1.2.3.4' })).toMatchObject({ cache: 'miss' })
   })
 
+  test('a live-only fill can rescue the same ordinary search, never the reverse during an outage', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.mocked(buildCacheKey).mockImplementation(realCache.buildCacheKey)
+    sharedStore()
+    const input = { resource: 'search', q: 'hello' }
+    const down = new ConvertError(503, 'down', 'search_unavailable')
+    vi.mocked(searchFxStatuses).mockResolvedValueOnce({ results: [post] }).mockRejectedValue(down)
+    await browse({ ...input, require_live: true })
+    realCache.resetMemoryCache()
+    await Promise.all(vi.mocked(waitUntil).mock.calls.map(([write]) => write))
+    vi.setSystemTime(Date.now() + 600_000)
+    expect(await browse(input)).toMatchObject({ staleAt: expect.any(String), posts: [post] })
+    await expect(browse({ ...input, require_live: true })).rejects.toMatchObject({ code: 'search_unavailable' })
+    expect(searchFirecrawlStatuses).not.toHaveBeenCalled()
+  })
+
   test('a retained live page takes priority over web snippets during an outage', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const input = { resource: 'search', q: 'hello' }
@@ -594,14 +610,18 @@ describe('cache lookup and admission', () => {
     ])
   })
 
-  /** A shared store that remembers nothing but records every command it is sent. */
+  /** A shared store that survives a cold instance. */
   const sharedStore = () => {
+    const entries = new Map<string, string>()
     vi.stubEnv('KV_REST_API_URL', 'https://kv.example')
     vi.stubEnv('KV_REST_API_TOKEN', 'tok')
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
       const commands = JSON.parse(String(init.body)) as string[][]
       stored.push(...commands.map((command) => command[0]!))
-      return new Response(JSON.stringify(commands.map(() => ({ result: null }))), { status: 200 })
+      return Response.json(commands.map(([command, ...args]) => {
+        if (command === 'SET') entries.set(args[0], args[1])
+        return { result: command === 'MGET' ? args.map(key => entries.get(key) ?? null) : entries.get(args[0]) ?? null }
+      }))
     }))
   }
 
@@ -610,17 +630,17 @@ describe('cache lookup and admission', () => {
     vi.mocked(searchFxStatuses).mockResolvedValue({ results: [post] })
     let admit!: (allowed: boolean) => void
     const pending = browse({ resource: 'search', q: 'hello', ip: '1.2.3.4' }, { admission: new Promise((resolve) => { admit = resolve }) })
-    await vi.waitFor(() => expect(stored).toEqual(['GET']))
+    await vi.waitFor(() => expect(stored).toEqual(['MGET']))
     expect(rateLimit).not.toHaveBeenCalled()
     admit(false)
     await expect(pending).rejects.toMatchObject({ status: 429, code: 'rate_limited' })
     expect(rateLimit).not.toHaveBeenCalled()
     expect(searchFxStatuses).not.toHaveBeenCalled()
-    expect(stored).toEqual(['GET'])
+    expect(stored).toEqual(['MGET'])
     // Nothing was stored for the denied caller: an admitted request still goes to the provider.
     expect(await browse({ resource: 'search', q: 'hello', ip: '1.2.3.4' }, { admission: Promise.resolve(true) })).toMatchObject({ cache: 'miss', source: 'fxtwitter' })
     expect(searchFxStatuses).toHaveBeenCalledTimes(1)
-    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), { admission: expect.any(Promise), defer: waitUntil, retainFor: expect.any(Function) })
+    expect(withCache).toHaveBeenLastCalledWith('browse-test', false, expect.any(Function), expect.any(Function), expect.any(String), expect.objectContaining({ admission: expect.any(Promise), defer: waitUntil, retainFor: expect.any(Function) }))
     // Only a page the outage fallback could serve is kept past its TTL.
     const { retainFor } = vi.mocked(withCache).mock.lastCall![5]!
     expect([{ posts: [post] }, { posts: [] }, { posts: [post], degraded: true }, { posts: [post], warnings: ['x'] }].map(retainFor!)).toEqual([3600_000, undefined, undefined, undefined])

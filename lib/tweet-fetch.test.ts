@@ -29,7 +29,7 @@ import {
   fetchPosts,
 } from './tweet-fetch.js'
 import { UPSTREAM_CANCELLED } from './server-events.js'
-import { fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
+import { fetchFxConversationChain, fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
 import { fetchSyndicationStatus } from './syndication.js'
 import { fetchContextDevStatus } from './contextdev.js'
 import { fetchFirecrawlStatus } from './firecrawl.js'
@@ -263,6 +263,59 @@ describe('fetchPosts provider fallbacks', () => {
     const result = await fetchPosts('alice', '123', 'full')
     expect(result).toEqual({ tweets: [{ id: '123', text: 'requested post', context: 'post' }], source: 'syndication' })
     expect(vi.mocked(fetchFxConversationReplies).mock.calls[0]?.[3]?.aborted).toBe(true)
+  })
+
+  test.each([
+    ['2115121451913056655', '2115106580375146967', 'off'],
+    ['2129907625684865481', '2129900075510108490', 'full'],
+  ] as const)('resolves repost %s to the original confirmed by syndication', async (requested, id, mode) => {
+    const original = { id, url: `https://x.com/alice/status/${id}`, text: 'original', reposted_by: { id: '1084576391847399429' } }
+    vi.mocked(fetchFxFullThread).mockResolvedValue([original])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id, text: 'preview' })
+    expect(await fetchPosts('i', requested, mode)).toEqual({
+      source: 'fxtwitter', tweets: [{ ...original, context: 'post' }],
+      ...(mode === 'full' && { repliesUnavailable: true }),
+    })
+  })
+
+  test.each(['full', 'thread'] as const)('keeps confirmed repost continuations in %s context', async context => {
+    const author = { screen_name: 'alice' }
+    const original = { id: '456', url: 'https://x.com/alice/status/456', author, text: 'original', reposted_by: { id: '7' } }
+    vi.mocked(fetchFxFullThread).mockResolvedValueOnce([original, { id: '457', author, text: 'next' }])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '456', text: 'preview' })
+    const result = await fetchPosts('i', '999', 'full', context)
+    expect(result.tweets.map(post => [post.id, post.context])).toEqual([['456', 'post'], ['457', 'thread']])
+    expect(result.repliesUnavailable).toBe(context === 'full' ? true : undefined)
+    expect(fetchFxFullThread).toHaveBeenCalledTimes(1)
+  })
+
+  test('restores a missing parent without dropping the repost continuation', async () => {
+    const original = { id: '456', url: 'https://x.com/alice/status/456', text: 'original', reposted_by: { id: '7' }, replying_to_status: ['455'] }
+    vi.mocked(fetchFxFullThread).mockResolvedValueOnce([original, { id: '457', text: 'next' }])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '456', text: 'preview' })
+    vi.mocked(fetchFxConversationChain).mockResolvedValueOnce([{ id: '455', text: 'parent' }, original])
+    const result = await fetchPosts('i', '999', 'full', 'full', 'off')
+    expect(result.tweets.map(post => [post.id, post.context])).toEqual([['455', 'parent'], ['456', 'post'], ['457', 'thread']])
+    expect(result.repliesUnavailable).toBeUndefined()
+  })
+
+  test.each([
+    [null, '456', '456'],
+    [{ id: '7' }, '789', '456'],
+    [{ id: '7' }, '456', '789'],
+  ] as const)('rejects unproven reposts (marker %j, permalink %s, syndication %s)', async (reposted_by, linked, confirmed) => {
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '456', url: `https://x.com/alice/status/${linked}`, reposted_by })
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: confirmed, text: 'wrong post' })
+    await expect(fetchPosts('i', '999', 'off')).rejects.toMatchObject({ code: 'syndication_mismatched_post' })
+  })
+
+  test('does not return a repost when syndication says the post is gone', async () => {
+    vi.mocked(fetchFxStatus).mockResolvedValue({ id: '456', url: 'https://x.com/alice/status/456', reposted_by: { id: '7' } })
+    vi.mocked(fetchSyndicationStatus).mockRejectedValue(new ConvertError(404, 'gone', 'syndication_empty'))
+    await expect(fetchPosts('i', '999', 'off')).rejects.toMatchObject({ status: 404, code: 'syndication_empty' })
   })
 
   test('fails when neither provider proves the requested identity', async () => {

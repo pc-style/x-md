@@ -166,6 +166,14 @@ test('narrower retrieval options derive from a cached full snapshot while distin
   expect(cached.fetchedAt).toBe(original.fetchedAt)
 })
 
+test('narrow repost views reuse the confirmed original in the wrapper snapshot', async () => {
+  const url = 'https://x.com/i/status/999'
+  await read({ url })
+  expect(await read({ url, thread: 'off' })).toMatchObject({ cache: 'hit', posts: [{ id: '3' }] })
+  expect((await read({ url, context: 'thread' })).posts.some(post => post.id === '3')).toBe(true)
+  expect(fetchPosts).toHaveBeenCalledTimes(1)
+})
+
 test('another representation cannot extend the source snapshot lifetime', async () => {
   const original = await read()
   await vi.advanceTimersByTimeAsync(59_000)

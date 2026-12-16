@@ -295,13 +295,13 @@ describe('snapshot cache key normalisation', () => {
     )
   })
 
-  test('numeric limits preserve focal post and choose context by role before display ordering', async () => {
+  test.each(['3', '999'])('numeric limits preserve the focal post for direct and repost URLs (status %s)', async (id) => {
     vi.mocked(fetchPosts).mockResolvedValueOnce({ tweets: [
       { id: '1', context: 'parent' }, { id: '2', context: 'parent' },
       { id: '3', context: 'post' }, { id: '4', context: 'thread' },
       { id: '5', context: 'reply' },
     ], source: 'fxtwitter' })
-    const result = await convertTweet({ url: 'https://x.com/TestUser/status/3', thread: '2', format: 'json' })
+    const result = await convertTweet({ url: `https://x.com/TestUser/status/${id}`, thread: '2', format: 'json' })
     expect(result.posts.map((post) => post.id)).toEqual(['2', '3'])
     expect(vi.mocked(buildCacheKey)).toHaveBeenLastCalledWith(expect.objectContaining({ handle: 'testuser' }))
   })

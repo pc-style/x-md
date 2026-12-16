@@ -230,9 +230,10 @@ export function trackCache(hit: boolean): void {
  * indistinguishable, which is exactly the difference between "client is bursting"
  * and "the allowance is too small".
  */
-export function trackRateLimit(limit_type: 'ip' | 'key' | 'global', policy: string): void {
+export function trackRateLimit(limit_type: 'ip' | 'key' | 'global', policy: string, pool_state?: 'paced' | 'exhausted'): void {
   const state = context.getStore()
   if (state) Object.assign(state.completion, { limit_type, policy })
+  if (state && pool_state) state.completion.pool_state = pool_state
 }
 
 export function trackFallback(primary_provider: Provider, fallback_provider: Provider, reason: 'primary_timeout' | 'primary_error' | 'primary_empty' | 'primary_unavailable'): void {
@@ -300,9 +301,10 @@ export async function providerFetch(provider: Provider, input: Parameters<typeof
 }
 
 /** Only count returned attachments; media.all duplicates the typed lists on some providers. */
-export function trackResult(result: { posts?: FxTweet[]; users?: unknown[] }): void {
+export function trackResult(result: { posts?: FxTweet[]; users?: unknown[]; staleAt?: string }): void {
   const state = context.getStore()
   if (!state) return
+  if (result.staleAt) state.completion.stale_recovery = true
   state.resultCount = result.posts?.length ?? result.users?.length ?? 0
   let images = 0
   let videos = 0

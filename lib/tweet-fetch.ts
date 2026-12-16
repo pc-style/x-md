@@ -12,7 +12,7 @@ import {
   type FxReplyRanking,
   type FxTweet,
 } from './fxtwitter.js'
-import { expectedQuoteId, fillPostGaps, matchesStatus, normalizePostText, postGaps, type PostCandidate, type PostGap } from './post-completeness.js'
+import { expectedQuoteId, fillPostGaps, matchesStatus, normalizePostText, postGaps, statusId, type PostCandidate, type PostGap } from './post-completeness.js'
 import { fetchSyndicationStatus } from './syndication.js'
 
 export type FetchSource = 'fxtwitter' | 'syndication' | 'contextdev' | 'firecrawl'
@@ -192,6 +192,7 @@ async function fetchStatusWithFallback(
   }
 
   let best = initial
+  let repost: FxTweet | undefined
   let source: FetchSource = 'fxtwitter'
   let lastError: unknown
   let lastSource: FetchSource = 'fxtwitter'
@@ -259,7 +260,16 @@ async function fetchStatusWithFallback(
 
       try {
         const post = hasHedged ? hedgedSyndication : await raceWithSignal(run(stepSignal, stepMs), stepSignal)
-        if (!matchesStatus(post, id)) {
+        // Repost URLs resolve to the original. Require an explicit repost on the
+        // direct status read and independent confirmation for that same request.
+        if (!best && provider === 'fxtwitter' && post?.reposted_by?.id && post.id && post.id !== id && statusId(post.url) === post.id) {
+          repost = post
+        }
+        if (provider === 'syndication' && repost?.id && matchesStatus(post, repost.id)) {
+          best = normalizePostText(repost)
+          checkedQuotes.add(repost.id)
+        }
+        if (!matchesStatus(post, best?.id ?? id)) {
           throw new ConvertError(502, 'Provider did not return the requested post.', `${provider}_mismatched_post`)
         }
         const candidate = normalizePostText(post)
@@ -306,7 +316,7 @@ async function fetchStatusWithFallback(
         } finally {
           if (threadTimer) clearTimeout(threadTimer)
         }
-        const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, id))
+        const focal = thread?.map(normalizePostText).find(post => matchesStatus(post, best?.id ?? id))
         if (focal) {
           const improved = best ? fillPostGaps(best, focal) : focal
           const enriched = await enrichQuote(improved, attempts.length - index - 1)
@@ -348,7 +358,7 @@ export async function fetchPosts(
   try {
     if (threadMode === 'off') {
       const result = await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs)
-      return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
+      return { ...result, tweets: annotateAndDedupe(result.tweets, result.tweets[0].id ?? id, []) }
     }
 
     const wantReplies = repliesMode !== 'off' && contextMode !== 'thread'
@@ -378,11 +388,15 @@ export async function fetchPosts(
 
     let threadSucceeded = false
     let threadFailure: unknown
+    let unmatchedThread: FxTweet[] = []
     try {
       const rawThread = await raceWithSignal(threadPromise, deadline.signal)
       const assembledThread = rawThread.filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
       const focal = assembledThread.find(post => matchesStatus(post, id))
-      if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+      if (!focal) {
+        unmatchedThread = assembledThread
+        throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+      }
       const result = postGaps(focal).length && !deadline.signal.aborted && deadline.remainingMs() > 0
         ? await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, focal, false)
         : undefined
@@ -446,23 +460,33 @@ export async function fetchPosts(
     // the context is limited: walk the known parents, which fails retryably
     // rather than returning a complete-looking single post.
     const focal = result.tweets[0]
-    if (result.source === 'fxtwitter' && focal && getParentStatusId(focal)) {
-      let chain: FxTweet[]
+    const focalId = focal.id ?? id
+    const repost = focalId !== id
+    // Only the independently confirmed original can unlock the wrapper's thread.
+    // The cancelled reply lookup targeted the wrapper, not the original.
+    const index = repost ? unmatchedThread.findIndex(post => matchesStatus(post, focalId)) : -1
+    let chain = index < 0 ? result.tweets : [...unmatchedThread.slice(0, index), focal, ...unmatchedThread.slice(index + 1)]
+    const parentId = getParentStatusId(focal)
+    if (result.source === 'fxtwitter' && parentId && !matchesStatus(unmatchedThread[index - 1], parentId)) {
       try {
-        chain = (await raceWithSignal(
-          fetchFxConversationChain(id, focal, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs }),
+        const parents = await raceWithSignal(
+          fetchFxConversationChain(focalId, focal, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs }),
           deadline.signal,
-        )).map(normalizePostText)
+        )
+        chain = parents.map(normalizePostText)
+        if (index >= 0) chain.push(...unmatchedThread.slice(index + 1))
       } catch (error) {
         if (error instanceof ConvertError) throw error
         throw new ParentContextThrottleError(
           new ConvertError(502, 'The parent post could not be fetched within the conversion time budget. Retry shortly.', 'upstream_error', 30),
         )
       }
-      const thread = contextMode === 'thread' ? focalAuthorThread(chain, id, handle) : chain
-      return withGaps(annotateAndDedupe(thread, id, []), 'fxtwitter')
     }
-    return { ...result, tweets: annotateAndDedupe(result.tweets, id, []) }
+    const thread = contextMode === 'thread' ? focalAuthorThread(chain, focalId, handle) : chain
+    return {
+      ...withGaps(annotateAndDedupe(thread, focalId, []), result.source),
+      ...(repost && wantReplies && { repliesUnavailable: true }),
+    }
   } finally {
     deadline.dispose()
   }

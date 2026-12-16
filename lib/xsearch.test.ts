@@ -17,7 +17,7 @@ import { resetKv } from './kv.js'
 import { resetPool } from './pool.js'
 import { ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
 import { peekRateLimit, resetRateLimits } from './ratelimit.js'
-import { defaultKeyLimitPer15m, healthyAccountCount, poolCapacityPer15m, resetXSessions, searchRateModel, searchXStatuses, searchXUsers, tweetToFx, xsearchConfigured } from './xsearch.js'
+import { defaultKeyLimitPer15m, healthyAccountCount, poolCapacityPer15m, resetXSessions, searchPoolSnapshot, searchRateModel, searchXStatuses, searchXUsers, tweetToFx, xsearchConfigured } from './xsearch.js'
 
 const sessions = [
   { id: 'a', authToken: 'tokA', ct0: 'csrfA' },
@@ -243,6 +243,46 @@ describe('dynamic public pool', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(WINDOW_START)
     fetchSearchTweets.mockResolvedValue({ tweets: [] })
+  })
+
+  test('spreads requests and counts only unused slots on ready sessions after failover', async () => {
+    await publicBurst(['a', 'b'])
+    const keys = ['xsearch:session:a', 'xsearch:session:b']
+    expect((await peekRateLimit(keys, ACCOUNT_WINDOW_SEC)).current).toEqual([10, 10])
+    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status: 429 }), {}))
+    await searchXStatuses('q', 'latest', undefined, 20, 'c')
+    resetPool()
+    expect(await searchPoolSnapshot()).toMatchObject({ publicUsed: 21, publicRemaining: 29 })
+    vi.setSystemTime(WINDOW_START + 900_000)
+    expect(await searchPoolSnapshot()).toMatchObject({ publicUsed: 0, publicRemaining: 80 })
+  })
+
+  test('after saturation, a distributed burst leaves slots for later callers without burning their quotas', async () => {
+    await publicBurst(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+    vi.setSystemTime(WINDOW_START + 900_000)
+    for (let i = 0; i < 64; i++) await searchXStatuses('q', 'latest', undefined, 20, `ip${i}`)
+    const later = () => searchXStatuses('q', 'latest', undefined, 20, 'later')
+    await expect(later()).rejects.toMatchObject({ status: 429, retryAfter: 60 })
+    expect((await peekRateLimit([accountIpKey('later'), ACCOUNT_PUBLIC_COUNTER], ACCOUNT_WINDOW_SEC)).current).toEqual([0, 64])
+    vi.setSystemTime(WINDOW_START + 960_000)
+    await later()
+    await expect(later()).rejects.toMatchObject({ status: 429, retryAfter: 60 })
+    vi.setSystemTime(WINDOW_START + 1740_000)
+    for (let i = 0; i < 15; i++) await searchXStatuses('q', 'latest', undefined, 20, `late${i}`)
+    expect(fetchSearchTweets).toHaveBeenCalledTimes(160)
+  })
+
+  test('after a cooldown, retry waits for the first slice above the number already served', async () => {
+    await publicBurst(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+    vi.setSystemTime(WINDOW_START + 900_000)
+    for (let i = 0; i < 63; i++) await searchXStatuses('q', 'latest', undefined, 20, `ip${i}`)
+    fetchSearchTweets.mockRejectedValueOnce(new ApiError(new Response('', { status: 429 }), {}))
+    await searchXStatuses('q', 'latest', undefined, 20, 'failover')
+    // The survivor spent 32 plus the retry. 64 + 7 = 71, releasing 57 now and one per minute.
+    expect(await searchPoolSnapshot()).toMatchObject({ publicUsed: 64, publicCap: 71 })
+    await expect(searchXStatuses('q', 'latest', undefined, 20, 'later')).rejects.toMatchObject({ retryAfter: 480 })
+    vi.setSystemTime(WINDOW_START + 1380_000)
+    await searchXStatuses('q', 'latest', undefined, 20, 'later')
   })
 
   test('an active key reservation caps what the public can draw from the 80-call pool', async () => {
