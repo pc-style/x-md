@@ -71,6 +71,10 @@ const ALLOWED_HOSTS = new Set([
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1'])
 export { STATUS_PATH }
 
+function canonicalStatusId(id: string): string {
+  return id.replace(/^0+(?=\d)/, '')
+}
+
 export function parseStatusUrl(raw: string, origin?: string): { handle: string; id: string; canonicalUrl: string } {
   let parsed: URL
   try {
@@ -104,7 +108,7 @@ export function parseStatusUrl(raw: string, origin?: string): { handle: string; 
   }
 
   const handle = match[1]
-  const id = match[2]
+  const id = canonicalStatusId(match[2])
   return {
     handle,
     id,
@@ -118,13 +122,11 @@ export function resolveTarget(input: ConvertInput): { canonicalUrl: string; hand
   }
 
   if (input.handle && input.id) {
-    // Validate the pair as given (one optional leading `@` aside): rewriting a
-    // malformed id would select a different post.
     const handle = input.handle.replace(/^@/, '')
-    const id = input.id
-    if (!/^[A-Za-z0-9_]{1,15}$/.test(handle) || !/^[0-9]+$/.test(id)) {
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(handle) || !/^[0-9]+$/.test(input.id)) {
       throw new ConvertError(400, 'Missing or invalid handle/status id.', 'invalid_params')
     }
+    const id = canonicalStatusId(input.id)
     return {
       handle,
       id,
