@@ -6,10 +6,14 @@ import convertHandler from '../api/convert.js'
 import { resolveCaller } from './apiauth.js'
 import { resetMemoryCache } from './cache.js'
 import { ConvertError } from './errors.js'
+import { fetchFxFullThread, fetchFxStatus } from './fxtwitter.js'
+import { fetchSyndicationStatus } from './syndication.js'
 import { fetchPosts, type FetchSource } from './tweet-fetch.js'
 
 vi.mock('@vercel/functions', () => ({ waitUntil: vi.fn() }))
 vi.mock('./tweet-fetch.js', () => ({ fetchPosts: vi.fn() }))
+vi.mock('./fxtwitter.js', async original => ({ ...await original<typeof import('./fxtwitter.js')>(), fetchFxStatus: vi.fn(), fetchFxFullThread: vi.fn() }))
+vi.mock('./syndication.js', () => ({ fetchSyndicationStatus: vi.fn() }))
 vi.mock('./apiauth.js', async importOriginal => ({ ...await importOriginal<typeof import('./apiauth.js')>(), resolveCaller: vi.fn() }))
 
 const postUrl = 'https://x.com/example/status/20'
@@ -77,12 +81,13 @@ test.each([['fxtwitter', 'full'], ['syndication', 'degraded']] as const)(
   async (source: FetchSource, outcome) => {
     vi.mocked(fetchPosts).mockResolvedValue({ tweets: [post], source })
     const dimensions = { outcome, stage: 'complete', source, status: 200, route: 'convert', origin_backend: 'vercel' }
-    const first = await convert({ handle: 'example', id: '20', via: 'route' }, { 'cf-ray': 'private-ray-id' })
-    expect(first).toEqual([expect.objectContaining({ ...dimensions, cache: 'miss', edge_hint: 'cloudflare' })])
+    const first = await convert({ handle: 'example', id: '20', via: 'route' }, { 'cf-ray': 'private-ray-id', 'x-xmd-conversion-surface': 'permalink' })
+    const failure_class = outcome === 'degraded' ? 'incomplete' : null
+    expect(first).toEqual([expect.objectContaining({ ...dimensions, cache: 'miss', edge_hint: 'cloudflare', surface: 'permalink', failure_class })])
     expect(first[0]).not.toHaveProperty('sample_rate')
     expect(JSON.stringify(first)).not.toMatch(/example|private-/)
-    expect(await convert({ url: postUrl, via: 'route' })).toEqual([
-      expect.objectContaining({ ...dimensions, cache: 'hit', edge_hint: null }),
+    expect(await convert({ url: postUrl, via: 'route' }, { 'x-xmd-conversion-surface': 'api_v1' })).toEqual([
+      expect.objectContaining({ ...dimensions, cache: 'hit', edge_hint: null, surface: 'api_v1', failure_class }),
     ])
     expect(fetchPosts).toHaveBeenCalledTimes(1)
   },
@@ -118,6 +123,17 @@ test('workerd close before finish counts once, while a disconnect remains an err
   ])
 })
 
+test('the in-Worker origin records rejection categories from the forwarded API surface', async () => {
+  vi.stubEnv('XMD_WORKER', '1')
+  vi.mocked(resolveCaller).mockResolvedValueOnce({ caller: { kind: 'public' }, status: 'invalid', ip: '192.0.2.1' })
+  expect(await convert({ url: postUrl, via: 'route' }, { 'x-xmd-conversion-surface': 'api_v1' })).toEqual([
+    expect.objectContaining({
+      origin_backend: 'cloudflare', edge_hit: false, surface: 'api_v1', outcome: 'error',
+      stage: 'request', status: 401, failure_class: 'auth_rejected', reject_reason: 'invalid_key',
+    }),
+  ])
+})
+
 test('reports an incomplete FxTwitter result as degraded on misses and hits', async () => {
   vi.mocked(fetchPosts).mockResolvedValue({ tweets: [post], source: 'fxtwitter', gaps: ['article body'] })
   for (const cache of ['miss', 'hit']) {
@@ -131,15 +147,62 @@ test('distinguishes request, validation and provider failures', async () => {
   const query = { url: postUrl }
   const errors = { outcome: 'error', cache: null }
   expect(await convert(query, {}, 'POST')).toEqual([
-    expect.objectContaining({ ...errors, stage: 'request', source: null, status: 405 }),
+    expect.objectContaining({ ...errors, stage: 'request', source: null, status: 405, surface: 'legacy_alias', failure_class: 'client_error' }),
   ])
   expect(await convert({ url: 'not-a-url' })).toEqual([
-    expect.objectContaining({ ...errors, stage: 'validation', source: null, status: 400 }),
+    expect.objectContaining({ ...errors, stage: 'validation', source: null, status: 400, failure_class: 'client_error' }),
   ])
   vi.mocked(fetchPosts).mockRejectedValueOnce(new ConvertError(404, 'private error text', 'syndication_empty'))
   expect(await convert(query)).toEqual([
-    expect.objectContaining({ ...errors, stage: 'fetch', source: 'syndication', status: 404 }),
+    expect.objectContaining({ ...errors, stage: 'fetch', source: 'syndication', status: 404, failure_class: 'upstream_not_found', not_found_resolution: null }),
   ])
+})
+
+test.each([
+  ['invalid', 'invalid_key'],
+  ['anonymous', 'key_required'],
+  ['unverified', 'key_store_unavailable'],
+] as const)('records %s auth rejection on the matched surface without credentials', async (status, reject_reason) => {
+  vi.stubEnv('X_MD_REQUIRE_API_KEY', '1')
+  vi.mocked(resolveCaller).mockResolvedValueOnce({ caller: { kind: 'public' }, status, ip: '192.0.2.1' })
+  const events = await convert({ handle: 'example', id: '20', via: 'route' }, {
+    'x-xmd-conversion-surface': 'api_v1', authorization: 'Bearer private-token',
+  })
+  expect(events).toEqual([expect.objectContaining({
+    outcome: 'error', stage: 'request', status: 401, surface: 'api_v1', failure_class: 'auth_rejected', reject_reason,
+  })])
+  expect(JSON.stringify(events)).not.toMatch(/private-token|example|192\.0\.2\.1/)
+  expect(fetchPosts).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['off', 404, 'all_providers_not_found'],
+  ['off', 502, 'provider_unavailable'],
+  ['full', 404, 'provider_unavailable'],
+] as const)('classifies final 404 after %s thread mode and primary status %s', async (thread, status, not_found_resolution) => {
+  vi.stubEnv('CONTEXT_DEV_API_KEY', '')
+  vi.stubEnv('FIRECRAWL_API_KEY', '')
+  const real = await vi.importActual<typeof import('./tweet-fetch.js')>('./tweet-fetch.js')
+  vi.mocked(fetchPosts).mockImplementationOnce(real.fetchPosts)
+  vi.mocked(fetchFxFullThread).mockRejectedValueOnce(new ConvertError(503, 'private thread error', 'upstream_unavailable'))
+  vi.mocked(fetchFxStatus).mockRejectedValueOnce(new ConvertError(status, 'private primary error', status === 404 ? 'not_found' : 'fxtwitter_network'))
+  vi.mocked(fetchSyndicationStatus).mockRejectedValueOnce(new ConvertError(404, 'private fallback error', 'syndication_empty'))
+  const events = await convert({ url: postUrl, thread, replies: 'off' })
+  expect(events).toEqual([expect.objectContaining({
+    outcome: 'error', status: 404, stage: 'fetch', source: 'syndication', failure_class: 'upstream_not_found', not_found_resolution,
+  })])
+  expect(JSON.stringify(events)).not.toMatch(/private|example/)
+})
+
+test.each([
+  [429, 'rate_limited', 'rate_limited'],
+  [503, 'upstream_unavailable', 'upstream_unavailable'],
+  [500, 'internal_error', 'internal'],
+] as const)('maps problem status %s to a bounded failure class', async (status, code, failure_class) => {
+  vi.mocked(fetchPosts).mockRejectedValueOnce(new ConvertError(status, 'private error', code))
+  expect(await convert({ url: postUrl })).toEqual([expect.objectContaining({
+    outcome: 'error', status, failure_class, reject_reason: null, not_found_resolution: null,
+  })])
 })
 
 test.each([

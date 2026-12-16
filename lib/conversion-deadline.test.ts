@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ConvertError, providerNotFoundResolution } from './errors.js'
 
 process.env.FXTWITTER_BASE_URL = 'https://primary.example'
 process.env.FXTWITTER_BROWSE_FALLBACK = 'https://standby.example'
@@ -28,6 +29,25 @@ afterEach(() => {
 })
 
 describe('status conversion deadline and non-blocking replies', () => {
+  test('a retained 404 is inconclusive when the budget prevents the next fallback', async () => {
+    process.env.CONTEXT_DEV_API_KEY = 'ctxt_test_key'
+    let clock = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const hosts: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const host = new URL(input).host
+      hosts.push(host)
+      if (host === 'cdn.syndication.twimg.com') clock += 1_000
+      return Response.json({ code: 404 }, { status: 404 })
+    }))
+
+    const error: unknown = await fetchPosts('ada', '200', 'off', 'full', 'off', { deadlineMs: 1_000 })
+      .catch(error => error)
+    expect(error).toMatchObject({ status: 404, code: 'syndication_error' })
+    expect(error instanceof ConvertError && providerNotFoundResolution(error)).toBe('provider_unavailable')
+    expect(hosts).not.toContain('api.context.dev')
+  })
+
   test('a stalled primary FxTwitter base fails over to the standby inside the overall deadline', async () => {
     const calls: string[] = []
     vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {

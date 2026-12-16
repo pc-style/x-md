@@ -2,6 +2,7 @@ import { domainFile, domainText, PARALLEL_HOSTS } from '../../lib/domain-pages.j
 import { markdownConversionEvent, sendServerEvents } from '../../lib/server-events.js'
 import { apiRoute } from './routes.js'
 import { cacheCopy, edgeKey } from './edge-cache.js'
+import { CONVERSION_SURFACE_HEADER, conversionSurface } from '../../lib/conversion-surface.js'
 import middleware from '../../middleware.js'
 import vercel from '../../vercel.json'
 
@@ -87,6 +88,7 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
       }
     }
     const routed = apiRoute(target)
+    const surface = conversionSurface(target.pathname)
     const key = edgeKey(request, routed)
     const started = Date.now()
     const cache = key && await caches.open(production ? 'xmd-production-v1' : 'xmd-public-v1').catch(() => {})
@@ -103,12 +105,14 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
           const value = headers.get('X-Source')
           const source = value === 'fxtwitter' || value === 'syndication' || value === 'contextdev' || value === 'firecrawl' ? value : undefined
           const degraded = source !== 'fxtwitter' || headers.get('X-Conversion-Degraded') === 'true' ? true : undefined
-          ctx.waitUntil(sendServerEvents([markdownConversionEvent({ stage: 'complete', source, cache: 'hit', degraded }, cached.status, true, true)]))
+          ctx.waitUntil(sendServerEvents([markdownConversionEvent({ stage: 'complete', source, cache: 'hit', degraded, surface }, cached.status, true, true)]))
         }
         return new Response(cached.body, { status: cached.status, headers })
       }
     }
-    const response = await api(new Request(routed, request))
+    const originRequest = new Request(routed, request)
+    if (surface) originRequest.headers.set(CONVERSION_SURFACE_HEADER, surface)
+    const response = await api(originRequest)
     if (key && cache) {
       const copy = cacheCopy(response)
       if (copy) ctx.waitUntil(cache.put(key, copy).catch(() => console.warn('Edge cache write failed')))

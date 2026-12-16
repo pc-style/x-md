@@ -10,6 +10,8 @@ import { acceptedRepresentation, requestOrigin, setCorsHeaders, wantsJson, wants
 import { applyExhaustedQuota, applyQuotaPolicyOnly, applyRequestQuota, chargeRequestQuota } from '../lib/ratelimit-headers.js'
 import { clientIp } from '../lib/ratelimit.js'
 import { callerHeaders, keyRequirementFailure, resolveCaller } from '../lib/apiauth.js'
+import { CONVERSION_SURFACE_HEADER, conversionSurface, readConversionSurface } from '../lib/conversion-surface.js'
+import { providerNotFoundResolution } from '../lib/errors.js'
 
 async function handler(req: VercelRequest, res: VercelResponse) {
   const identity = trackRequest(req, res, 'convert')
@@ -22,7 +24,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   // every one of them carries via=route, so a request without it is a direct
   // call to the deprecated alias. RFC 9745 wants the signal on every response,
   // preflights and errors included, hence before anything can return.
-  if ((req.url ?? '').split('?')[0] === '/api/convert' && param('via') !== 'route') {
+  const path = (req.url ?? '').split('?')[0]
+  if (path === '/api/convert' && param('via') !== 'route') {
     setDeprecationHeaders(res, '/api/v1/posts')
   }
   if (req.method === 'OPTIONS') {
@@ -41,7 +44,9 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   const flavor = urlFlavor ?? embedFlavor(userAgent)
   const asEmbed = !requestedFormat && !asJson && !asMarkdown && flavor !== undefined
   const asHtml = !requestedFormat && !asJson && !asMarkdown && !asEmbed && acceptPrefersHtml(accept)
-  const conversion = !asJson && !asEmbed && !asHtml ? trackMarkdownConversion() : undefined
+  const surface = readConversionSurface(req.headers[CONVERSION_SURFACE_HEADER])
+    ?? (path === '/api/convert' && param('via') === 'route' ? undefined : conversionSurface(path))
+  const conversion = !asJson && !asEmbed && !asHtml ? trackMarkdownConversion(surface) : undefined
   let progress: ConvertProgress = { stage: 'validation' }
   let admitted = false
 
@@ -116,10 +121,12 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     // A presented key that does not verify is refused, as on every other read
     // route, rather than silently served as anonymous.
     if (resolved.status === 'invalid') {
+      if (conversion) conversion.rejectReason = 'invalid_key'
       return sendProblem(res, problemDetails('invalid_key', { instance, detail: 'Invalid or disabled API key.' }), accept, req.method)
     }
     const keyFailure = keyRequirementFailure(resolved)
     if (keyFailure && !(asEmbed && !req.headers.authorization)) {
+      if (conversion) conversion.rejectReason = resolved.status === 'unverified' ? 'key_store_unavailable' : 'key_required'
       return sendProblem(res, problemDetails('unauthorized', { instance, detail: keyFailure }), accept, req.method)
     }
     // Accept refused every representation a post has. A preview bot still gets its card.
@@ -154,6 +161,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     } catch (error) {
       if (!(error instanceof ConvertError)) console.error(error)
       else if (conversion?.stage === 'fetch') {
+        conversion.notFoundResolution = providerNotFoundResolution(error)
         conversion.source = (['fxtwitter', 'syndication', 'contextdev', 'firecrawl'] as const)
           .find(source => error.code?.startsWith(`${source}_`))
       }

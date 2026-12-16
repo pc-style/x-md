@@ -1,5 +1,5 @@
 import { trackFallback, UPSTREAM_CANCELLED } from './server-events.js'
-import { ConvertError, ParentContextThrottleError } from './errors.js'
+import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { fetchContextDevStatus } from './contextdev.js'
 import { fetchFirecrawlStatus } from './firecrawl.js'
 import {
@@ -195,6 +195,7 @@ async function fetchStatusWithFallback(
   let source: FetchSource = 'fxtwitter'
   let lastError: unknown
   let lastSource: FetchSource = 'fxtwitter'
+  const failures: unknown[] = []
   const checkedQuotes = new Set([id])
   const enrichQuote = async (post: PostCandidate, remainingAfter: number): Promise<PostCandidate> => {
     const quoteId = expectedQuoteId(post)
@@ -238,7 +239,10 @@ async function fetchStatusWithFallback(
       if (best && !postGaps(best).length) break
       const { provider, run } = attempts[index]
       const hasHedged = provider === 'syndication' && hedgedSyndication !== undefined
-      if (!hasHedged && (deadline.signal.aborted || deadline.remainingMs() <= 0)) break
+      if (!hasHedged && (deadline.signal.aborted || deadline.remainingMs() <= 0)) {
+        failures.push(DEADLINE_EXCEEDED)
+        break
+      }
 
       // Divide the remaining deadline across the remaining providers so one
       // stalled provider (including an FxTwitter retry after a timed-out thread
@@ -266,6 +270,7 @@ async function fetchStatusWithFallback(
         if (!best) source = provider
         best = await enrichQuote(improved, attempts.length - index - 1)
       } catch (error) {
+        failures.push(error)
         // An out-of-credits skip says nothing about the post; keep the real failure.
         if (error instanceof ConvertError && error.code === 'firecrawl_unavailable') continue
         lastError = error
@@ -316,6 +321,7 @@ async function fetchStatusWithFallback(
   }
 
   if (best) return withGaps([best], source)
+  noteProviderNotFound(lastError, failures)
   if (deadline.signal.aborted) {
     throw lastError instanceof ConvertError
       ? lastError
@@ -371,6 +377,7 @@ export async function fetchPosts(
       : Promise.resolve<FxTweet[]>([])
 
     let threadSucceeded = false
+    let threadFailure: unknown
     try {
       const rawThread = await raceWithSignal(threadPromise, deadline.signal)
       const assembledThread = rawThread.filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
@@ -420,16 +427,21 @@ export async function fetchPosts(
     } catch (error) {
       if (isHardNotFound(error) || error instanceof ParentContextThrottleError) throw error
       if (deadline.signal.aborted) {
+        noteProviderNotFound(error, [DEADLINE_EXCEEDED])
         throw error instanceof ConvertError
           ? error
           : new ConvertError(502, 'Status conversion exceeded its time budget.', 'upstream_error')
       }
+      threadFailure = error
     } finally {
       deadline.signal.removeEventListener('abort', onDeadlineAbortReplies)
       if (!threadSucceeded) repliesController.abort(UPSTREAM_CANCELLED)
     }
 
-    const result = await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, undefined, false)
+    const result = await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, undefined, false).catch(error => {
+      noteProviderNotFound(error, [threadFailure])
+      throw error
+    })
     // FxTwitter served the post but not its thread, and no fallback warning says
     // the context is limited: walk the known parents, which fails retryably
     // rather than returning a complete-looking single post.

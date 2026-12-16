@@ -79,6 +79,7 @@ test('serves a Markdown HIT without waiting for its one conversion event', async
       timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       properties: {
         route: 'convert', outcome: 'full', stage: 'complete', cache: 'hit', source: 'fxtwitter',
+        surface: 'permalink', failure_class: null, reject_reason: null, not_found_resolution: null,
         status: 200, origin_backend: 'cloudflare', edge_hit: true, edge_hint: 'cloudflare', environment: 'production',
         $lib: 'x-md-server', runtime: 'worker',
         $process_person_profile: false, $geoip_disable: true, $ip: null,
@@ -126,6 +127,7 @@ test('rewrites a MISS to origin without emitting an edge conversion event', asyn
   expect(await response.text()).toBe('origin conversion')
   expect(fetchOrigin).toHaveBeenCalledTimes(1)
   expect(fetchOrigin.mock.calls[0][0].url).toBe('https://mdfromx.com/api/convert?handle=someone&id=123&via=route')
+  expect(fetchOrigin.mock.calls[0][0].headers.get('x-xmd-conversion-surface')).toBe('permalink')
   await ctx.waitUntil.mock.calls[0][0]
   expect(put).toHaveBeenCalledTimes(1)
   expect(send).not.toHaveBeenCalled()
