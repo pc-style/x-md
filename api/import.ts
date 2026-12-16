@@ -65,7 +65,14 @@ async function handler(req: VercelRequest, res: VercelResponse) {
 
   // `index=true` answers from the archive index alone: what we already hold for this account.
   if (param('index') === 'true' || param('index') === '1') {
-    const archive = await readHistoryIndex(options.handle)
+    let archive
+    try {
+      archive = await readHistoryIndex(options.handle)
+    } catch (error) {
+      // A store outage answers like a failed walk, not as an empty 500 from the host.
+      console.error(error)
+      return sendProblem(res, problemFrom(error, instance), accept, req.method)
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Archive-Store', historyPersistent() ? 'redis' : 'memory')
