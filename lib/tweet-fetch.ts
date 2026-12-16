@@ -388,11 +388,15 @@ export async function fetchPosts(
 
     let threadSucceeded = false
     let threadFailure: unknown
+    let unmatchedThread: FxTweet[] = []
     try {
       const rawThread = await raceWithSignal(threadPromise, deadline.signal)
       const assembledThread = rawThread.filter(post => post.id !== id || matchesStatus(post, id)).map(normalizePostText)
       const focal = assembledThread.find(post => matchesStatus(post, id))
-      if (!focal) throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+      if (!focal) {
+        unmatchedThread = assembledThread
+        throw new ConvertError(502, 'Thread did not contain the requested post.', 'fxtwitter_mismatched_post')
+      }
       const result = postGaps(focal).length && !deadline.signal.aborted && deadline.remainingMs() > 0
         ? await fetchStatusWithFallback(handle, id, deadline, fxAttemptTimeoutMs, focal, false)
         : undefined
@@ -457,23 +461,32 @@ export async function fetchPosts(
     // rather than returning a complete-looking single post.
     const focal = result.tweets[0]
     const focalId = focal.id ?? id
-    if (result.source === 'fxtwitter' && focal && getParentStatusId(focal)) {
-      let chain: FxTweet[]
+    const repost = focalId !== id
+    // Only the independently confirmed original can unlock the wrapper's thread.
+    // The cancelled reply lookup targeted the wrapper, not the original.
+    const index = repost ? unmatchedThread.findIndex(post => matchesStatus(post, focalId)) : -1
+    let chain = index < 0 ? result.tweets : [...unmatchedThread.slice(0, index), focal, ...unmatchedThread.slice(index + 1)]
+    const parentId = getParentStatusId(focal)
+    if (result.source === 'fxtwitter' && parentId && !matchesStatus(unmatchedThread[index - 1], parentId)) {
       try {
-        chain = (await raceWithSignal(
+        const parents = await raceWithSignal(
           fetchFxConversationChain(focalId, focal, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs }),
           deadline.signal,
-        )).map(normalizePostText)
+        )
+        chain = parents.map(normalizePostText)
+        if (index >= 0) chain.push(...unmatchedThread.slice(index + 1))
       } catch (error) {
         if (error instanceof ConvertError) throw error
         throw new ParentContextThrottleError(
           new ConvertError(502, 'The parent post could not be fetched within the conversion time budget. Retry shortly.', 'upstream_error', 30),
         )
       }
-      const thread = contextMode === 'thread' ? focalAuthorThread(chain, focalId, handle) : chain
-      return withGaps(annotateAndDedupe(thread, focalId, []), 'fxtwitter')
     }
-    return { ...result, tweets: annotateAndDedupe(result.tweets, focalId, []) }
+    const thread = contextMode === 'thread' ? focalAuthorThread(chain, focalId, handle) : chain
+    return {
+      ...withGaps(annotateAndDedupe(thread, focalId, []), result.source),
+      ...(repost && wantReplies && { repliesUnavailable: true }),
+    }
   } finally {
     deadline.dispose()
   }

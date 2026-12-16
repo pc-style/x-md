@@ -29,7 +29,7 @@ import {
   fetchPosts,
 } from './tweet-fetch.js'
 import { UPSTREAM_CANCELLED } from './server-events.js'
-import { fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
+import { fetchFxConversationChain, fetchFxConversationReplies, fetchFxFullThread, fetchFxStatus, fetchFxThread } from './fxtwitter.js'
 import { fetchSyndicationStatus } from './syndication.js'
 import { fetchContextDevStatus } from './contextdev.js'
 import { fetchFirecrawlStatus } from './firecrawl.js'
@@ -275,7 +275,31 @@ describe('fetchPosts provider fallbacks', () => {
     vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id, text: 'preview' })
     expect(await fetchPosts('i', requested, mode)).toEqual({
       source: 'fxtwitter', tweets: [{ ...original, context: 'post' }],
+      ...(mode === 'full' && { repliesUnavailable: true }),
     })
+  })
+
+  test.each(['full', 'thread'] as const)('keeps confirmed repost continuations in %s context', async context => {
+    const author = { screen_name: 'alice' }
+    const original = { id: '456', url: 'https://x.com/alice/status/456', author, text: 'original', reposted_by: { id: '7' } }
+    vi.mocked(fetchFxFullThread).mockResolvedValueOnce([original, { id: '457', author, text: 'next' }])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '456', text: 'preview' })
+    const result = await fetchPosts('i', '999', 'full', context)
+    expect(result.tweets.map(post => [post.id, post.context])).toEqual([['456', 'post'], ['457', 'thread']])
+    expect(result.repliesUnavailable).toBe(context === 'full' ? true : undefined)
+    expect(fetchFxFullThread).toHaveBeenCalledTimes(1)
+  })
+
+  test('restores a missing parent without dropping the repost continuation', async () => {
+    const original = { id: '456', url: 'https://x.com/alice/status/456', text: 'original', reposted_by: { id: '7' }, replying_to_status: ['455'] }
+    vi.mocked(fetchFxFullThread).mockResolvedValueOnce([original, { id: '457', text: 'next' }])
+    vi.mocked(fetchFxStatus).mockResolvedValue(original)
+    vi.mocked(fetchSyndicationStatus).mockResolvedValue({ id: '456', text: 'preview' })
+    vi.mocked(fetchFxConversationChain).mockResolvedValueOnce([{ id: '455', text: 'parent' }, original])
+    const result = await fetchPosts('i', '999', 'full', 'full', 'off')
+    expect(result.tweets.map(post => [post.id, post.context])).toEqual([['455', 'parent'], ['456', 'post'], ['457', 'thread']])
+    expect(result.repliesUnavailable).toBeUndefined()
   })
 
   test.each([
