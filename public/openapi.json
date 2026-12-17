@@ -11530,7 +11530,31 @@
           },
           "floor_reached": {
             "type": "boolean",
-            "description": "True when upstream stopped answering before `since`: X serves roughly the 3200 most recent timeline entries."
+            "description": "The recent timeline ended. Historical search can still return older posts. Follow next_until when present."
+          },
+          "historical_search": {
+            "type": "object",
+            "description": "Best-effort indexed history beyond the timeline. Search pages use the caller’s search allowance on cache misses. Search cannot guarantee completeness.",
+            "required": [
+              "pages",
+              "added"
+            ],
+            "properties": {
+              "pages": {
+                "type": "integer"
+              },
+              "added": {
+                "type": "integer"
+              },
+              "retry_after": {
+                "type": "integer",
+                "description": "Seconds to wait before continuing a throttled search."
+              },
+              "policy": {
+                "type": "string",
+                "description": "Search allowance that was exhausted."
+              }
+            }
           },
           "with_replies": {
             "type": "boolean"
@@ -11625,7 +11649,11 @@
           },
           "floor_reached": {
             "type": "boolean",
-            "description": "True when the archive reaches X's timeline floor: nothing older exists upstream."
+            "description": "The archive reached the recent timeline floor. Search results are cached separately."
+          },
+          "timeline_floor": {
+            "type": "string",
+            "description": "Oldest original in the timeline walk that reached the floor, independent of older saved slices."
           },
           "covered_since": {
             "type": "string",

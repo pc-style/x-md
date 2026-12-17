@@ -143,6 +143,8 @@ export interface ImportResult {
   profile?: FxAuthor
   posts: FxTweet[]
   meta: ImportMeta
+  /** Oldest page position, excluding older roots grouped under newer replies. */
+  timelineFloor?: string
 }
 
 interface Window {
@@ -457,6 +459,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
     return ahead < maxPosts + targetPosts ? hedge : 1
   }
 
+  let timelineFloor = Infinity
   const walk = async (window: Window): Promise<void> => {
     stats.windows += 1
     // A forged cursor starts strictly below its instant, so seek 1 ms past the bound to include it.
@@ -512,7 +515,10 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
         if (tail.length > CROSSING_TAIL) tail.shift()
       }
       const position = tail.length > 0 ? Math.max(...tail) : undefined
-      if (position !== undefined) window.oldestSeen = Math.min(window.oldestSeen, position)
+      if (position !== undefined) {
+        window.oldestSeen = Math.min(window.oldestSeen, position)
+        timelineFloor = Math.min(timelineFloor, position)
+      }
       const crossed = position !== undefined && position < window.end
       // Skip quiet intervals already covered by this page's tail.
       if (crossed && position !== undefined) nextStart = Math.min(nextStart, position)
@@ -595,6 +601,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
   return {
     profile,
     posts,
+    timelineFloor: Number.isFinite(timelineFloor) ? iso(timelineFloor) : undefined,
     meta: {
       handle,
       count: posts.length,

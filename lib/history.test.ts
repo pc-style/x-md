@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { waitUntil } from '@vercel/functions'
+import { browse, type BrowseResult } from './browse.js'
+
+vi.mock('@vercel/functions', () => ({ waitUntil: vi.fn() }))
+vi.mock('./browse.js', () => ({ browse: vi.fn() }))
 
 vi.mock('./import.js', async () => {
   const actual = await vi.importActual<typeof import('./import.js')>('./import.js')
@@ -30,16 +35,172 @@ function fakeEngine(input: ImportInput): Promise<ImportResult> {
   for (let ms = Math.floor(until / HOUR) * HOUR; ms >= since && posts.length < (input.maxPosts ?? 500); ms -= HOUR) posts.push(post(ms))
   for (const p of posts) input.onPost?.(p)
   const meta = { handle: input.handle, count: posts.length, until: new Date(until).toISOString(), truncated: false, floor_reached: since <= FLOOR && input.since === undefined, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: Math.ceil(posts.length / 30), pages: Math.ceil(posts.length / 30) + 1, retried_pages: 0, duration_ms: 5, estimated_rate_per_hour: 1, source: 'fxtwitter' as const }
-  return Promise.resolve({ profile: { screen_name: 'ada' }, posts, meta })
+  return Promise.resolve({ profile: { screen_name: 'ada' }, posts, meta, timelineFloor: meta.floor_reached ? new Date(FLOOR).toISOString() : undefined })
 }
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
   vi.mocked(importProfilePosts).mockReset().mockImplementation(fakeEngine)
+  vi.mocked(browse).mockReset()
   resetHistoryStore()
 })
 
+describe('history beyond the timeline', () => {
+  const searchCaller = { kind: 'key' as const, id: 'test', limit: 12 }
+  const page = (posts: FxTweet[], nextCursor?: string): BrowseResult => ({ resource: 'search', source: 'xsearch', cache: 'miss', page: 1, limit: 20, markdown: '', posts, nextCursor })
+
+  test('merges older pages in order, respects the cap and resumes before the last delivered post', async () => {
+    const older = [1, 2, 3].map(i => post(FLOOR - i * HOUR))
+    vi.mocked(browse).mockResolvedValueOnce(page([post(FLOOR), older[0], post(FLOOR - HOUR, 'bob')], 'next'))
+      .mockResolvedValueOnce(page([older[0], older[2], older[1]]))
+    const streamed: FxTweet[] = []
+    const result = await importWithHistory({ handle: 'ada', maxPosts: 1003, searchCaller, onPost: p => streamed.push(p) })
+    expect(streamed).toEqual(result.posts)
+    expect(result.posts.slice(-2)).toEqual(older.slice(0, 2))
+    expect(result.meta).toMatchObject({ count: 1003, truncated: true, next_until: new Date(FLOOR - 2 * HOUR - 1).toISOString(), historical_search: { pages: 2, added: 2 } })
+    expect(browse).toHaveBeenLastCalledWith(expect.objectContaining({ caller: searchCaller, cursor: 'next', q: 'from:ada', require_live: true }))
+    expect((await readHistoryIndex('ada'))?.count).toBe(1001)
+  })
+
+  test('a date continuation keeps distinct posts minted in one millisecond together', async () => {
+    const first = post(FLOOR - HOUR)
+    const tied = post(FLOOR - 2 * HOUR)
+    const other = { ...tied, id: String(BigInt(tied.id!) + 1n) }
+    vi.mocked(browse).mockResolvedValueOnce(page([first, tied, other])).mockResolvedValueOnce(page([tied, other]))
+    const input = { handle: 'ada', maxPosts: 2, searchCaller }
+    const a = await importWithHistory({ ...input, until: new Date(FLOOR - 1) })
+    expect(a.posts).toEqual([first])
+    const b = await importWithHistory({ ...input, until: new Date(a.meta.next_until!) })
+    expect(b.posts).toEqual([tied, other])
+    vi.mocked(browse).mockResolvedValueOnce(page([tied, other]))
+    await expect(importWithHistory({ ...input, maxPosts: 1, until: new Date(a.meta.next_until!) })).rejects.toMatchObject({ code: 'invalid_option', status: 400 })
+  })
+
+  test('dated legacy reads search above a disconnected slice even with multiple old roots', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.timelineFloor = undefined
+      result.posts.push(...[100, 101, 102, 103].map(n => post(FLOOR - n * HOUR)))
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200 })
+    const middle = post(FLOOR - 40 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([middle]))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(FLOOR - HOUR), searchCaller })
+    expect(result.posts[0]).toEqual(middle)
+  })
+
+  test('a repost below the timeline floor does not displace a newer indexed post', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.posts.push({ ...post(FLOOR - 10 * HOUR, 'bob'), reposted_by: { screen_name: 'ada' } })
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200 })
+    const indexed = post(FLOOR - 3 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([indexed]))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(FLOOR - HOUR), maxPosts: 1, searchCaller })
+    expect(result.posts).toEqual([indexed])
+    expect(result.meta.next_until).toBe(new Date(FLOOR - 3 * HOUR - 1).toISOString())
+    expect(result.meta.archive.served).toBe(0)
+  })
+
+  test('the import deadline releases recovered posts even if search is still in flight', async () => {
+    const controller = new AbortController()
+    vi.mocked(browse).mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort(new DOMException('Deadline', 'TimeoutError')))
+      return new Promise(() => {})
+    })
+    const result = await importWithHistory({ handle: 'ada', maxPosts: 3200, searchCaller, signal: controller.signal })
+    expect(result.meta).toMatchObject({ count: 1001, truncated: true, warnings: ['page_missing'], next_until: new Date(FLOOR - 1).toISOString() })
+  })
+
+  test('an unrelated old slice cannot hide a gap below a later timeline floor', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.posts = [post(FLOOR - 100 * HOUR)]
+      return result
+    })
+    await importWithHistory({ handle: 'ada', since: new Date(FLOOR - 101 * HOUR), until: new Date(FLOOR - 99 * HOUR) })
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.timelineFloor = new Date(FLOOR).toISOString()
+      result.meta.oldest = new Date(FLOOR - 90 * HOUR).toISOString()
+      result.posts.push(post(FLOOR - 90 * HOUR))
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200, refresh: true })
+    const middle = post(FLOOR - 40 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([middle]))
+    const result = await importWithHistory({ handle: 'ada', maxPosts: 3200, searchCaller })
+    expect(result.posts).toContainEqual(middle)
+    expect(result.meta.archive.timeline_floor).toBe(new Date(FLOOR).toISOString())
+  })
+
+  test('a dated request filters indexed replies and preserves progress on quota exhaustion', async () => {
+    const until = new Date(FLOOR - HOUR)
+    const since = new Date(FLOOR - 6 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([post(FLOOR), post(FLOOR - 2 * HOUR), post(FLOOR - 4 * HOUR), post(FLOOR - 8 * HOUR)], 'more'))
+      .mockRejectedValueOnce(new ConvertError(429, 'Limit', 'rate_limited', 31, 'search-key'))
+    const result = await importWithHistory({ handle: 'ada', onlyReplies: true, since, until, searchCaller })
+    expect(result.posts).toEqual([post(FLOOR - 4 * HOUR)])
+    expect(result.meta.historical_search).toMatchObject({ retry_after: 31, policy: 'search-key' })
+    expect(result.meta).toMatchObject({ truncated: true, warnings: ['page_missing'], next_until: new Date(FLOOR - 4 * HOUR - 1).toISOString() })
+  })
+
+  test('stops after three search pages, without counting filtered results as a complete range', async () => {
+    for (let i = 1; i <= 3; i++) vi.mocked(browse).mockResolvedValueOnce(page([post(FLOOR - i * HOUR)], String(i)))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(FLOOR - HOUR), onlyReplies: true, searchCaller })
+    expect(result.meta).toMatchObject({ count: 0, truncated: true, next_until: new Date(FLOOR - 3 * HOUR - 1).toISOString() })
+    expect(browse).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('importWithHistory', () => {
+  test('parallel readers share one pending top-up and see its posts after publication', async () => {
+    const input = { handle: 'ada', maxPosts: 3200 }
+    const saved = await importWithHistory(input)
+    vi.setSystemTime(NOW + HOUR)
+    vi.mocked(waitUntil).mockClear()
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    vi.mocked(importProfilePosts).mockClear().mockImplementationOnce(async options => {
+      await pending
+      return fakeEngine(options)
+    })
+    const readers = await Promise.all([importWithHistory(input), importWithHistory(input)])
+    for (const reader of readers) {
+      expect(reader.posts).toEqual(saved.posts)
+      expect(reader.meta.until).toBe(saved.meta.until)
+      expect(reader.meta.archive.walked).toEqual([])
+    }
+    await expect(importWithHistory({ ...input, refresh: true })).rejects.toMatchObject({ code: 'import_busy' })
+    expect(importProfilePosts).toHaveBeenCalledTimes(1)
+    release()
+    await Promise.all(vi.mocked(waitUntil).mock.calls.map(([task]) => task))
+    const updated = await importWithHistory(input)
+    expect(updated.posts[0].id).toBe(idAt(NOW + HOUR))
+    expect(importProfilePosts).toHaveBeenCalledTimes(1)
+  })
+
+  test('a partial background refresh leaves the last successful coverage intact', async () => {
+    const input = { handle: 'ada', maxPosts: 3200 }
+    await importWithHistory(input)
+    const previous = await readHistoryIndex('ada')
+    vi.setSystemTime(NOW + 120_000)
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.meta.warnings = ['page_missing']
+      result.meta.truncated = true
+      return result
+    })
+    await importWithHistory(input)
+    await vi.mocked(waitUntil).mock.lastCall![0]
+    expect(await readHistoryIndex('ada')).toEqual(previous)
+    vi.setSystemTime(NOW + HOUR + 1)
+    expect((await importWithHistory(input)).meta.archive.walked).toEqual(['top-up'])
+  })
+
   test('first import walks the range and fills the archive', async () => {
     const result = await importWithHistory({ handle: 'ada', since: new Date(NOW - 100 * HOUR), until: new Date(NOW), maxPosts: 5000 })
     expect(result.posts).toHaveLength(101)

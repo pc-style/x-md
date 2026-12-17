@@ -111,7 +111,7 @@ The same header applies to JSON imports, NDJSON streams and `index=true` request
 | --- | --- | --- |
 | `since` | — | Oldest post to include. Omit to go as far back as upstream allows. |
 | `until` | now | Newest post to include, inclusive. |
-| `max_posts` | `500` | Most posts to return, newest first, maximum **5000**. `meta.truncated` is `true` when the range held more; continue with `until=<meta.next_until>` and deduplicate post IDs. |
+| `max_posts` | `500` | Newest posts first, up to **5000**. |
 | `with_replies` | `true` | Include the account's replies. Replies are where tone, opinions and short-form style live; that is why they are on by default here and off on the paged profile read. |
 | `with_reposts` | `true` | Include reposts. A repost is returned as the **original** post with `reposted_by` set, so it carries the original's `id` and `created_at`. |
 | `only_replies` | `false` | Replies only. |
@@ -130,7 +130,9 @@ Every import stores what it walked, per account. The next import of that account
 - **backfill** — older than what is covered (the slider moves from 3 months to a year: only the extra nine months are walked)
 - nothing at all — the same request within a minute, or a range the archive already covers down to X's floor
 
-An account's archive is kept for 90 days after its last import, and every import of that account, including one answered from the archive alone, starts the 90 days again. An account nobody imports for 90 days loses its archive, and its next import walks the whole range again. Looking at the index with `index=true` does not count as an import.
+**Concurrent reads:** if the archive covers your page, you can read it while another import runs. Without `until`, you can get a snapshot up to an hour old. Check `meta.until` for its cutoff. After one minute, one background job checks for newer posts. Use `refresh=true` to wait for a fresh walk instead.
+
+The archive expires 90 days after the last import, including a cached read. Checking the index with `index=true` does not extend it.
 
 Ask what is held without spending anything:
 
@@ -162,9 +164,15 @@ Archived posts keep the engagement counts from the walk that stored them. Text a
 
 `count` is the number of posts in this response. `archive.count` is the total number of unique post IDs stored for the account; it can be larger than the response. `archive.served` counts returned IDs not fetched again by this request. `archive.added` counts entries fetched by its walks, including overlap and existing IDs updated. These counters do not necessarily add up to `count`.
 
-`truncated=true` means the limit or an incomplete walk prevented full coverage. If a page fails after other pages arrive, the response keeps usable posts and sets `warnings: ["page_missing"]`. Send `next_until` back as `until`, keep `since` and the filters unchanged, and deduplicate IDs. The continuation can overlap several pages so it can retry a gap. If there is a warning but no usable continuation, retry the same range.
+**When `truncated=true`**, the import hit its limit or missed a page. A `page_missing` warning means the response still includes the posts it recovered.
 
-`floor_reached=true` means the walk exhausted accessible history, including reaching the account’s creation date. It does not prove all posts ever published are available. Both flags may be false when the requested `since` was reached without exhaustion.
+1. Pass `next_until` as `until`. Keep `since` and your filters unchanged.
+2. Deduplicate post IDs. Pages can overlap when an import retries a gap.
+3. If a warning has no continuation, retry the same range.
+
+**Older posts:** `floor_reached=true` means the recent timeline ended. The importer then checks up to three [search](/docs/search) pages per call. Each uncached page uses your search allowance. Search can miss posts, so an empty page does not prove the account was inactive.
+
+Check `meta.historical_search.added` for the number of extra posts. Follow `next_until` even when the timeline ended. To jump straight to a year, set `since=2015-01-01&until=2015-12-31T23:59:59.999Z`.
 
 Reposts carry the original post’s time, not the repost event’s time. Date-filtered archive responses use the original timestamp. An exact repost-time history cannot be reconstructed from this data. `next_until` paginates original-post time to the millisecond, taken from the post ID, so posts sharing a second are not lost between pages; send it back unchanged. Use profile `nextCursor` pagination when timeline position and repost coverage matter. An archive-only response may omit `profile`; use `include_posts=false` on the profile route for identity and avatar enrichment.
 
@@ -173,7 +181,10 @@ Filtered imports may need to inspect up to 5000 unfiltered entries to fill the r
 ## Limits and recovery
 
 - **Refunds:** a server or upstream failure before any posts are delivered restores the import allowance. Completed imports, usable partial results and client cancellations still count. The ordinary request limit still applies. NDJSON sends headers before the walk, so a refund appears on the next request.
-- **Metering:** no key is needed. Every request spends one import, continuations included. Without a key the limit is 3 imports per hour (`import-ip`) **and** 5 per day (`import-ip-day`) per IP. Both windows are enforced, and a request either one refuses spends neither. An issued key gets 60 per 15 minutes by default, and per-key overrides are advertised in `RateLimit-Policy`. A refusal is `429 rate_limited`, with `Retry-After` and the exhausted policy at `r=0` in `RateLimit`. The MCP tool `x_md_import_posts` spends the same allowances. `index=true` and HEAD spend only the general request allowance.
+- **Without a key:** 3 imports per hour and 5 per day per IP. A refusal spends neither allowance.
+- **With a key:** 60 imports per 15 minutes by default. Check `RateLimit-Policy` for overrides.
+- **What counts:** HTTP and MCP share one allowance. Cached reads and continuations each spend one import. `index=true` and HEAD spend only the general request allowance.
+- **On `429 rate_limited`:** check `Retry-After` and look for `r=0` in `RateLimit` to see which limit you hit.
 - **Depth:** X exposes a limited recent timeline, often around 3200 entries. Counts include replies, reposts and conversation context upstream; the number of returned own posts may be smaller.
 - **Concurrency:** the hosted service admits three fresh walks at once across instances. Each caller (an address or an API key) holds at most one, and one is held for API-key callers. Excess demand returns `503 import_busy` with `Retry-After: 5`. Busy rejections refund the import allowance; the ordinary request limit still applies. Archive-only reads do not use a fresh-walk slot. This is an admission limit, not a throughput guarantee.
 - **Time:** the route allows 120 seconds. Actual duration depends on activity, range, cache state and provider availability. Give JSON imports a 125-second client timeout. NDJSON can end with a problem line despite HTTP 200.

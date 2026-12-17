@@ -1,4 +1,5 @@
 import { trackFallback, UPSTREAM_CANCELLED } from './server-events.js'
+import { raceWithSignal } from './race-with-signal.js'
 import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { fetchContextDevStatus } from './contextdev.js'
 import { fetchFirecrawlStatus } from './firecrawl.js'
@@ -66,27 +67,6 @@ function createDeadline(deadlineMs: number, parentSignal?: AbortSignal): Deadlin
       parentSignal?.removeEventListener('abort', onParentAbort)
     },
   }
-}
-
-function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void promise.catch(() => {})
-    return Promise.reject(signal.reason)
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(value)
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(error)
-      },
-    )
-  })
 }
 
 function annotateAndDedupe(thread: FxTweet[], requestedId: string, replies: FxTweet[]): FxTweet[] {
