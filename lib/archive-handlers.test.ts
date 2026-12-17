@@ -30,6 +30,7 @@ async function events() {
 }
 beforeEach(() => {
   vi.clearAllMocks(); vi.stubGlobal('fetch', fetchMock)
+  vi.spyOn(Math, 'random').mockReturnValue(0)
   fetchMock.mockResolvedValue(new Response('{}', { status: 200 }))
   vi.stubEnv('VERCEL_ENV', 'production'); vi.stubEnv('XMD_ARCHIVE_ENABLED', 'true')
   vi.stubEnv('POSTHOG_PROJECT_TOKEN', 'phc_test'); vi.stubEnv('POSTHOG_HOST', 'https://eu.i.posthog.com')

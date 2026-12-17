@@ -95,7 +95,7 @@ describe('unknown-path 404 abuse', () => {
     for (const [, init] of fetchMock.mock.calls) {
       for (const event of JSON.parse(init.body).batch) {
         expect(event.event).toBe('request_completed')
-        expect(event.properties.sample_rate).toBe(0.1)
+        expect(event.properties.sample_rate).toBe(0.01)
       }
     }
     // Three misses, one sampled in: one event and one POST, not six and three.

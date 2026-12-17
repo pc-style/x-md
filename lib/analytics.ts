@@ -26,7 +26,7 @@ function dailyCallerId(req: IncomingMessage): string | null {
 }
 
 /**
- * One personless event per completed production function response. Explicit
+ * A uniform sample of completed production function responses. Explicit
  * fields only: never serialize the request, URL, headers, body, or errors.
  * CDN hits don't invoke the function and are intentionally not counted.
  */
@@ -40,10 +40,9 @@ export function trackRequest(
   const token = process.env.POSTHOG_PROJECT_TOKEN || process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
   const host = process.env.POSTHOG_HOST || process.env.NEXT_PUBLIC_POSTHOG_HOST
   if (process.env.VERCEL_ENV !== 'production' || !token || !host?.startsWith('https://') || req.method === 'OPTIONS') return identity
-  // Unknown paths cost nothing to invent, so a miss is sampled and sends one
-  // event, carrying `sample_rate`; its status already says it failed.
-  const sampled = endpoint === 'notfound'
-  if (sampled && Math.random() >= SAMPLE_RATE) return identity
+  // Decide before seeing the status so latency and failure rates stay unbiased.
+  const sampled = Math.random() < SAMPLE_RATE
+  if (!sampled && endpoint === 'notfound') return identity
 
   const started = performance.now()
   const startedAt = Date.now()
@@ -67,6 +66,8 @@ export function trackRequest(
   waitUntil(new Promise<void>((resolve) => {
     const onFinish = () => {
       const status = res.statusCode
+      const tool = identity.tool
+      if (!sampled && status < 500 && !tool) return resolve()
       const auth = keyStatus()
       const access = auth === 'valid' ? 'key' : 'public'
       const duration_ms = Math.max(0, Math.round(performance.now() - started))
@@ -78,18 +79,19 @@ export function trackRequest(
         ? `key:${createHmac('sha256', token!).update(identity.keyId).digest('hex')}`
         : null
       const source = res.getHeader('X-Source')
-      const batch = [serverEvent('request_completed', {
+      const batch = []
+      if (sampled) batch.push(serverEvent('request_completed', {
         route, method: method ?? 'OTHER', status, duration_ms, cache, access, key_status: auth,
         ...(typeof source === 'string' && ['fxtwitter', 'syndication', 'contextdev', 'firecrawl', 'xsearch'].includes(source) ? { source } : {}),
         // A property, not the person: counts unique callers without building profiles.
         caller_id: keyId ?? dailyCallerId(req),
         degraded: res.getHeader('X-Search-Degraded') === 'true',
-        ...(sampled ? { sample_rate: SAMPLE_RATE } : {}),
-      }, keyId ?? 'x-md:public')]
-      if (status >= 400 && !sampled) batch.push(serverEvent('request_failed', {
+        sample_rate: SAMPLE_RATE,
+      }, keyId ?? 'x-md:public'))
+      if (endpoint !== 'notfound' && (status >= 500 || (sampled && status >= 400))) batch.push(serverEvent('request_failed', {
         route, status, error_type: notedErrorType(res, status), error_code: notedErrorCode(res), duration_ms, access, key_status: auth,
+        sample_rate: status >= 500 ? 1 : SAMPLE_RATE,
       }))
-      const tool = identity.tool
       if (tool) {
         // Stateless MCP: per-call UUIDv7, never a client ID, IP or key. Keep the
         // random UUID's variant and 74 random bits after the time and version.

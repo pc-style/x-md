@@ -25,6 +25,7 @@ function batches() { return fetchMock.mock.calls.map((call) => JSON.parse(call[1
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.spyOn(Math, 'random').mockReturnValue(0)
   vi.stubEnv('VERCEL_ENV', 'production')
   vi.stubEnv('POSTHOG_PROJECT_TOKEN', '')
   vi.stubEnv('POSTHOG_HOST', '')
@@ -56,13 +57,32 @@ describe('production request analytics', () => {
     expect(timeout).toHaveBeenCalledWith(3000)
     expect(event.event).toBe('request_completed')
     expect(event.properties).toEqual({
-      route: 'search', method: 'GET', status: 429, duration_ms: expect.any(Number),
+      route: 'search', method: 'GET', status: 429, duration_ms: expect.any(Number), sample_rate: 0.01,
       cache: 'bypass', access: 'public', key_status: 'anonymous', degraded: true, caller_id: null,
       environment: 'production', $lib: 'x-md-server', runtime: 'vercel',
       $process_person_profile: false, $geoip_disable: true, $ip: null,
     })
     const serialized = JSON.stringify(event)
     for (const secret of ['private-search', 'private-token', '192.0.2.55']) expect(serialized).not.toContain(secret)
+  })
+
+  test('samples normal and throttled traffic uniformly but retains every server failure once', async () => {
+    for (const roll of [0.0099, 0.01]) {
+      vi.mocked(Math.random).mockReturnValue(roll)
+      for (const status of [200, 429, 503]) {
+        const { req, res } = request()
+        trackRequest(req, res, 'browse', 'search')
+        res.statusCode = status
+        res.emit('finish')
+        await vi.mocked(waitUntil).mock.calls.at(-1)?.[0]
+      }
+    }
+    const rows = fetchMock.mock.calls.flatMap(([, init]) => JSON.parse(init.body).batch)
+    expect(rows.map(e => [e.event, e.properties.status, e.properties.sample_rate])).toEqual([
+      ['request_completed', 200, 0.01], ['request_completed', 429, 0.01], ['request_failed', 429, 0.01],
+      ['request_completed', 503, 0.01], ['request_failed', 503, 1], ['request_failed', 503, 1],
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
   test('reports the caller class on failures too, so a failure rate can be read per class', async () => {

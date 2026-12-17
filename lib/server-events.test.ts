@@ -159,9 +159,9 @@ test('a request sends its events in one batch, and sampled events carry their ra
   await flush()
   const calls = vi.mocked(fetch).mock.calls.map(call => JSON.parse(String(call[1]!.body)).batch.map((event: { event: string }) => event.event))
   expect(calls).toEqual([['endpoint_called'], ['cache_miss', 'request_completed']])
-  expect(events('endpoint_called')[0].sample_rate).toBe(0.1)
-  expect(events('cache_miss')[0].sample_rate).toBe(0.1)
-  expect(events('request_completed')[0]).not.toHaveProperty('sample_rate')
+  expect(events('endpoint_called')[0].sample_rate).toBe(0.01)
+  expect(events('cache_miss')[0].sample_rate).toBe(0.01)
+  expect(events('request_completed')[0].sample_rate).toBe(0.01)
 })
 
 test('a wrapped request sends its completion events in the same batch as the rest', async () => {
@@ -191,18 +191,19 @@ test('a recovered shared throttle is distinguishable from a rejected caller with
   expect(events('request_completed')).toEqual([expect.objectContaining({ limit_type: 'global', pool_state: 'paced', stale_recovery: true })])
 })
 
-test('unsampled requests skip endpoint_called and cache events but keep the rest', async () => {
-  vi.mocked(Math.random).mockReturnValue(0.1)
+test('unsampled routine requests skip the transport even after a provider fallback', async () => {
+  vi.mocked(Math.random).mockReturnValue(0.01)
   const { req, res } = exchange({ resource: 'profile', via: 'route' })
   await withServerEvents('browse', async () => {
     trackRequest(req, res, 'browse', 'profile')
+    trackFallback('fxtwitter', 'syndication', 'primary_error')
     trackRateLimit('ip', 'browse-ip')
     await withCache(crypto.randomUUID(), false, async () => 1)
     res.emit('finish')
   })(req, res)
   await flush()
-  expect(sent.map(e => e.event)).toEqual(['request_completed'])
-  expect(events('request_completed')[0].policy).toBe('browse-ip')
+  expect(sent).toEqual([])
+  expect(fetch).not.toHaveBeenCalled()
 })
 
 test('request_failed names the raised error code, never free text', async () => {

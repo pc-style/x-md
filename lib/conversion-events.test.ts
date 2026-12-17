@@ -94,6 +94,7 @@ test.each([['fxtwitter', 'full'], ['syndication', 'degraded']] as const)(
 )
 
 test('a verified conversion uses the key pseudonym rather than a public caller ID', async () => {
+  vi.mocked(Math.random).mockReturnValue(0)
   vi.mocked(resolveCaller).mockResolvedValueOnce({ caller: { kind: 'key', id: 'private-key-id', limit: 100 }, status: 'valid', ip: '192.0.2.1' })
   await convert({ url: postUrl }, { authorization: 'Bearer private-token' })
   const events = send.mock.calls.flatMap(([, options]) => JSON.parse(options.body).batch)

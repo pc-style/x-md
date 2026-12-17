@@ -74,13 +74,8 @@ export function serverEvent(event: string, properties: Properties, distinct_id?:
   return { event, properties, timestamp: new Date().toISOString(), ...(distinct_id ? { distinct_id } : {}) }
 }
 
-/**
- * High-volume events that only feed distributions (formats, options, cache hit rate)
- * are sampled and carry `sample_rate`; weight counts by its inverse. `endpoint_called`
- * is kept for one request in ten, each `cache_hit`/`cache_miss` one time in ten on
- * its own. Volume and hit rate stay exact on `request_completed`.
- */
-export const SAMPLE_RATE = 0.1
+/** Sample routine telemetry before enqueueing. Conversions and MCP calls bypass this gate. */
+export const SAMPLE_RATE = 0.01
 
 export type RequestErrorType = 'not_found' | 'rate_limited' | 'parse_error' | 'upstream_error' | 'validation_error'
 
@@ -112,9 +107,9 @@ export function notedErrorCode(res: object): string | null {
   return notedErrors.get(res)?.code ?? null
 }
 
-function capture(event: string, properties: Properties, state = context.getStore(), sampleRate = 1): void {
-  if (!state || (sampleRate < 1 && Math.random() >= sampleRate)) return
-  const queued = serverEvent(event, sampleRate < 1 ? { ...properties, sample_rate: sampleRate } : properties)
+function capture(event: string, properties: Properties, state = context.getStore()): void {
+  if (!state || Math.random() >= SAMPLE_RATE) return
+  const queued = serverEvent(event, { ...properties, sample_rate: SAMPLE_RATE })
   // Work that outlives the response still reports, just in its own call.
   if (state.flushed) state.pending.push(sendServerEvents([queued]))
   else state.queue.push(queued)
@@ -220,7 +215,7 @@ export function trackCache(hit: boolean): void {
   if (!state) return
   capture(hit ? 'cache_hit' : 'cache_miss', {
     route: state.route, endpoint: state.endpoint, cache_key_type: state.route === 'convert' ? 'status' : state.route,
-  }, state, SAMPLE_RATE)
+  }, state)
 }
 
 /**
