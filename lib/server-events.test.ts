@@ -143,7 +143,8 @@ test.each([
     res.emit('finish')
   })(req, res)
   await flush()
-  expect(events('upstream_error')).toEqual([expect.objectContaining({ provider: 'fxtwitter', route: 'convert', error_type: kind, upstream_status: status, duration_ms: expect.any(Number) })])
+  const rate = kind === 'http_error' || kind === 'empty_response' ? 0.1 : 1
+  expect(events('upstream_error')).toEqual([expect.objectContaining({ provider: 'fxtwitter', route: 'convert', error_type: kind, upstream_status: status, duration_ms: expect.any(Number), sample_rate: rate })])
   expect(events('fallback_used')[0].reason).toBe(kind === 'timeout' ? 'primary_timeout' : kind === 'empty_response' ? 'primary_empty' : 'primary_error')
   expect(JSON.stringify(sent)).not.toContain('private-')
 })

@@ -75,7 +75,7 @@ PostHog is optional. Connect its Vercel Marketplace integration to the productio
 
 Production API functions sample 1% of `request_completed` events uniformly across statuses. Estimate request totals by summing `1 / sample_rate` (use 1 for missing rates). Compute error and cache rates from that same stream. Unique callers are a lower bound, and sparse latency percentiles can be noisy. `request_failed` retains all API 5xx diagnostics and the same 1% sample of 4xx responses, excluding unknown routes. Do not divide raw failure counts by sampled completions.
 
-Endpoint arrivals, cache lookups, upstream errors, fallbacks, batch browse and oEmbed diagnostics are independently sampled at 1%. Markdown conversion outcomes and MCP tool calls remain unsampled. Events leave in a background batch at response completion with a three-second timeout, except arrivals and late events, which leave separately. Delivery failures do not change API responses.
+Endpoint arrivals, cache lookups and fallbacks are independently sampled at 1%. Provider HTTP errors and empty responses are sampled at 10%. Other provider failures, batch browse, oEmbed, Markdown conversion outcomes and MCP tool calls remain unsampled. Events leave in a background batch at response completion with a three-second timeout, except arrivals and late events, which leave separately. Delivery failures do not change API responses.
 
 For search, media, and quota breakdowns, filter `request_completed` by `feed_type`, `media_type`, or `policy`. These properties replace the separate `search_executed`, `media_resolved`, and `rate_limit_applied` events.
 

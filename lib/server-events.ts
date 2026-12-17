@@ -107,9 +107,9 @@ export function notedErrorCode(res: object): string | null {
   return notedErrors.get(res)?.code ?? null
 }
 
-function capture(event: string, properties: Properties, state = context.getStore()): void {
-  if (!state || Math.random() >= SAMPLE_RATE) return
-  const queued = serverEvent(event, { ...properties, sample_rate: SAMPLE_RATE })
+function capture(event: string, properties: Properties, state = context.getStore(), sampleRate = 1): void {
+  if (!state || (sampleRate < 1 && Math.random() >= sampleRate)) return
+  const queued = serverEvent(event, { ...properties, sample_rate: sampleRate })
   // Work that outlives the response still reports, just in its own call.
   if (state.flushed) state.pending.push(sendServerEvents([queued]))
   else state.queue.push(queued)
@@ -215,7 +215,7 @@ export function trackCache(hit: boolean): void {
   if (!state) return
   capture(hit ? 'cache_hit' : 'cache_miss', {
     route: state.route, endpoint: state.endpoint, cache_key_type: state.route === 'convert' ? 'status' : state.route,
-  }, state)
+  }, state, SAMPLE_RATE)
 }
 
 /**
@@ -236,14 +236,16 @@ export function trackFallback(primary_provider: Provider, fallback_provider: Pro
   if (state) {
     const failure = state.failures.get(primary_provider)
     const classified = reason === 'primary_error' && failure === 'timeout' ? 'primary_timeout' : reason === 'primary_error' && failure === 'empty_response' ? 'primary_empty' : reason
-    capture('fallback_used', { route: state.route, primary_provider, fallback_provider, reason: classified })
+    capture('fallback_used', { route: state.route, primary_provider, fallback_provider, reason: classified }, state, SAMPLE_RATE)
   }
 }
 
 export function trackUpstream(provider: Provider, error_type: 'timeout' | 'http_error' | 'quota_exhausted' | 'parse_failure' | 'empty_response' | 'network_error', upstream_status: number | null, started: number): void {
   const state = context.getStore()
-  if (state) state.failures.set(provider, error_type)
-  if (state) capture('upstream_error', { provider, route: state.route, error_type, upstream_status, duration_ms: Math.max(0, Math.round(performance.now() - started)) })
+  if (!state) return
+  state.failures.set(provider, error_type)
+  const rate = error_type === 'http_error' || error_type === 'empty_response' ? 0.1 : 1
+  capture('upstream_error', { provider, route: state.route, error_type, upstream_status, duration_ms: Math.max(0, Math.round(performance.now() - started)) }, state, rate)
 }
 
 const responseReports = new WeakMap<Response, (kind: Parameters<typeof trackUpstream>[1]) => void>()
