@@ -27,7 +27,7 @@ response: `{ "profile": {...}, "posts": [...], "meta": {...} }`
 - `posts` — newest first, raw upstream fields untouched: `id`, `text`, `created_at`, `author`, `replying_to`, `quote`, `reposted_by`, `media`, `poll`, `likes`, `replies`, `retweets`, `quotes`, `views`, `bookmarks`, `url`
 - `meta.count`, `meta.oldest`, `meta.newest` — what you got
 - `meta.truncated` — `true` when capped or incomplete; continue with `until=<meta.next_until>`, preserving `since` and deduplicating IDs. If `meta.warnings` is present without a continuation, retry the same range
-- `meta.floor_reached` — `true` when accessible history was exhausted, including reaching account creation. This does not prove all published posts are available
+- `meta.floor_reached` — the recent timeline ended. Follow `meta.next_until` even when this is true. Older posts come from up to three search pages per call, using the caller's search allowance on cache misses. `meta.historical_search.added` counts those posts. Search cannot guarantee completeness
 - `meta.archive.served` / `.added` — archive entries read versus entries fetched/written; added includes overlaps and updates, not just new unique IDs
 
 ## parameters

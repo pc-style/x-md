@@ -23,6 +23,7 @@
  * `refresh: true` re-walks the requested range and overwrites.
  */
 import { waitUntil } from '@vercel/functions'
+import { raceWithSignal } from './race-with-signal.js'
 import { withHistoryLock } from './import-admission.js'
 import { ConvertError } from './errors.js'
 import { redisConfig, redisPipeline, type RedisCommand } from './redis.js'
@@ -342,7 +343,7 @@ async function readWanted(s: Store, handle: string, from: number, to: number, wa
 export async function importWithHistory(input: HistoryInput): Promise<HistoryResult> {
   const result = await readTimeline(input)
   const { meta } = result
-  if (input.searchCaller && !meta.truncated && !meta.warnings?.length && (meta.floor_reached || (input.until && !meta.count))) {
+  if (input.searchCaller && !meta.warnings?.length && (meta.floor_reached || (input.until && !meta.count && !meta.truncated))) {
     await extendHistory(result, input, input.searchCaller)
   }
   for (const post of result.posts) input.onPost?.(post)
@@ -358,6 +359,13 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   const upper = Math.min(Date.parse(meta.until), meta.archive.oldest ? Date.parse(meta.archive.oldest) - 1 : Infinity)
   if (upper <= lower) return
   const cap = input.maxPosts ?? 500
+  // A repost carries the original's date and can fall below the timeline floor.
+  // Only posts newer than the search window are guaranteed to keep their place.
+  if (posts.length >= cap && postTime(posts[cap - 1]) > upper) {
+    meta.truncated = true
+    meta.next_until = new Date(postTime(posts[cap - 1]) - 1).toISOString()
+    return
+  }
   const byId = new Map(posts.map(post => [post.id, post]))
   const timelineIds = new Set(byId.keys())
   const { browse } = await import('./browse.js')
@@ -369,12 +377,13 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   let pages = 0
   let more = true
   try {
-    while (pages < 3 && byId.size < cap && more) {
+    while (pages < 3 && more) {
       input.signal?.throwIfAborted()
-      const page = await browse({
+      const pending = browse({
         resource: 'search', q: `from:${input.handle}`, feed: 'latest', format: 'json', require_live: true,
         limit: 20, since: meta.since, until, cursor, caller, nocache: input.refresh,
       })
+      const page = input.signal ? await raceWithSignal(pending, input.signal) : await pending
       pages++
       const before = boundary
       for (const post of page.posts ?? []) {
@@ -389,6 +398,7 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
       }
       cursor = page.nextCursor
       more = !!cursor
+      if (byId.size >= cap && [...byId.values()].filter(post => postTime(post) > boundary).length >= cap) break
     }
   } catch (error) {
     const timedOut = input.signal?.aborted && input.signal.reason === error && input.signal.reason?.name === 'TimeoutError'
@@ -402,11 +412,15 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
     meta.newest = new Date(postTime(originals[0])).toISOString()
     meta.oldest = new Date(postTime(originals[originals.length - 1])).toISOString()
   }
-  if (sorted.length > cap) boundary = postTime(result.posts[cap - 1]) - 1
-  meta.truncated = more || sorted.length > cap
-  if (meta.truncated && boundary > lower && boundary < Date.parse(meta.until)) meta.next_until = new Date(boundary).toISOString()
+  if (sorted.length > cap || meta.truncated) {
+    const cutoff = postTime(result.posts[cap - 1]) - 1
+    boundary = more ? Math.max(boundary, cutoff) : cutoff
+  }
+  meta.truncated = meta.truncated || more || sorted.length > cap
+  meta.next_until = meta.truncated && boundary > lower && boundary < Date.parse(meta.until) ? new Date(boundary).toISOString() : undefined
   meta.count = result.posts.length
   meta.historical_search = { pages, added: result.posts.filter(p => !timelineIds.has(p.id)).length }
+  meta.archive.served = Math.min(meta.archive.served, meta.count - meta.historical_search.added)
   meta.duration_ms += Date.now() - start
 }
 

@@ -62,6 +62,31 @@ describe('history beyond the timeline', () => {
     expect((await readHistoryIndex('ada'))?.count).toBe(1001)
   })
 
+  test('a repost below the timeline floor does not displace a newer indexed post', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.posts.push({ ...post(FLOOR - 10 * HOUR, 'bob'), reposted_by: { screen_name: 'ada' } })
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200 })
+    const indexed = post(FLOOR - 3 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([indexed]))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(FLOOR - HOUR), maxPosts: 1, searchCaller })
+    expect(result.posts).toEqual([indexed])
+    expect(result.meta.next_until).toBe(new Date(FLOOR - 3 * HOUR - 1).toISOString())
+    expect(result.meta.archive.served).toBe(0)
+  })
+
+  test('the import deadline releases recovered posts even if search is still in flight', async () => {
+    const controller = new AbortController()
+    vi.mocked(browse).mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort(new DOMException('Deadline', 'TimeoutError')))
+      return new Promise(() => {})
+    })
+    const result = await importWithHistory({ handle: 'ada', maxPosts: 3200, searchCaller, signal: controller.signal })
+    expect(result.meta).toMatchObject({ count: 1001, truncated: true, warnings: ['page_missing'], next_until: new Date(FLOOR - 1).toISOString() })
+  })
+
   test('a dated request filters indexed replies and preserves progress on quota exhaustion', async () => {
     const until = new Date(FLOOR - HOUR)
     const since = new Date(FLOOR - 6 * HOUR)
