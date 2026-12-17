@@ -427,9 +427,13 @@ function searchFeed(value: string | null | undefined): string {
   return requested === 'media' ? 'photos' : ['latest', 'top', 'photos', 'videos', 'users'].includes(requested) ? requested : 'latest'
 }
 
+function includesPosts(input: BrowseInput): boolean {
+  return !['false', '0', false].includes(input.include_posts ?? true)
+}
+
 async function browseUncached(input: BrowseInput, resource: BrowseResource, page: number, limit: number, hasRetainedPage: () => boolean): Promise<BrowsePayload> {
   const { parseDateInput, cursorAt } = await import('./fx-cursor.js')
-  const { fetchFxConnections, fetchFxConversationReplies, fetchFxProfile, searchFxStatuses } = await import('./fxtwitter.js')
+  const { fetchFxConnections, fetchFxConversationReplies, fetchFxProfile, FxAccountMissingError, searchFxStatuses } = await import('./fxtwitter.js')
   const { searchXStatuses, searchXUsers, xsearchConfigured } = await import('./xsearch.js')
   const { trackRateLimit, trackFallback } = await import('./server-events.js')
   if (resource === 'search') {
@@ -551,14 +555,13 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
     const until = input.until ? parseDateInput(input.until) : undefined
     if (input.until && !until) throw new ConvertError(400, '`until` must be an ISO date, ISO datetime, or unix timestamp.', 'invalid_option')
     const profileLookup = shareBrowseLookup(JSON.stringify(['profile', handle]), truthy(input.nocache), () => fetchFxProfile(handle))
-    const listLookup = input.include_posts === false || input.include_posts === 'false' || input.include_posts === '0'
+    const listLookup = !includesPosts(input)
       ? Promise.resolve({ results: [] } as FxListResponse<FxTweet>)
       : collectProfilePosts(handle, page, input.cursor ?? undefined, until ? cursorAt(until) : undefined, limit, withReplies, withReposts, truthy(input.nocache))
     // Even two deployments can miss the same profile while serving its posts.
     // An explicit suspension or deletion still wins over stale timeline data.
     void listLookup.catch(() => {})
     const profile = await profileLookup.catch(async error => {
-      const { FxAccountMissingError } = await import('./fxtwitter.js')
       if (!(error instanceof FxAccountMissingError && error.evidence === 'inferred') &&
           !(error instanceof ConvertError && ['upstream_unavailable', 'upstream_rate_limited', 'fxtwitter_network'].includes(error.code ?? ''))) throw error
       const timeline = await listLookup.catch(() => undefined)
@@ -566,6 +569,8 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
       if (!author || author.protected) throw error
       return author
     })
+    // Protected timelines can return either a provider 500 or old public posts.
+    if (profile.protected === true && includesPosts(input)) throw new FxAccountMissingError()
     const list = await listLookup
     return { resource, profile, posts: list.results, handle, page, limit, nextCursor: list.cursor?.bottom, with_replies: withReplies, with_reposts: withReposts, source: 'fxtwitter' as const }
   }
@@ -626,8 +631,14 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   // cache, and each resource ignores the others' parameters, so neither may
   // split one result across entries. X handles are case-insensitive.
   const search = resource === 'search'
+  const connections = resource === 'followers' || resource === 'following'
+  // Some clients copy the encoded continuation into a query builder. Only
+  // unwrap the known numeric connection format, never arbitrary opaque tokens.
+  if (connections && input.cursor && /^(?:\d+(?:\||%7c)\d+(?:(?:@|%40)\d+)?|%40\d+)$/i.test(input.cursor)) {
+    input = { ...input, cursor: decodeURIComponent(input.cursor) }
+  }
   const parts = {
-    v: resource === 'profile' ? 9 : 8,
+    v: resource === 'profile' || connections ? 10 : 8,
     resource,
     id: resource === 'replies' ? input.id ?? '' : '',
     handle: search || resource === 'replies' ? '' : bareHandle(input.handle).toLowerCase(),
@@ -636,7 +647,7 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
     require_live: search && truthy(input.require_live) ? 1 : 0,
     since: search ? input.since ?? '' : '',
     until: search || resource === 'profile' ? input.until ?? '' : '',
-    include_posts: resource === 'profile' && !['false', '0', false].includes(input.include_posts ?? true) ? 1 : 0,
+    include_posts: resource === 'profile' && includesPosts(input) ? 1 : 0,
     replies: resource === 'profile' && truthy(input.with_replies) ? 1 : 0,
     reposts: resource === 'profile' && truthy(input.with_reposts) ? 1 : 0,
     cursor: input.cursor ?? '',

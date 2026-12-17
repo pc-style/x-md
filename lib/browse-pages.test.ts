@@ -100,6 +100,39 @@ test('a shared upstream failure clears pending work for a later retry', async ()
   expect(requests).toBe(2)
 })
 
+test('a terminal connection cursor ends the walk without losing the last offset block', async () => {
+  const calls: (string | null)[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const cursor = new URL(url).searchParams.get('cursor')
+    calls.push(cursor)
+    if (cursor) return new Response('{}', { status: 500 })
+    return Response.json({ results: users.slice(0, 3), cursor: { bottom: '0|2133349052610247434' } })
+  }))
+  const input = { resource: 'followers', handle: 'ada', limit: 2 }
+  const first = await browse(input)
+  expect(first.nextCursor).toBe('@2')
+  const last = await browse({ ...input, cursor: first.nextCursor })
+  expect(last.users?.map(user => user.id)).toEqual(['3'])
+  expect(last.nextCursor).toBeUndefined()
+  const old = await browse({ ...input, cursor: '0|2133349052610247434' })
+  expect(old.users).toEqual([])
+  expect(old.nextCursor).toBeUndefined()
+  expect(calls).toEqual([null, null])
+})
+
+test('an extra encoding layer preserves both connection cursor precision and offset', async () => {
+  const cursor = '1538928173223771384|2133349052610248652'
+  const fetchMock = vi.fn(async (url: string) => new URL(url).searchParams.get('cursor') === cursor
+    ? Response.json({ results: users }) : new Response('{}', { status: 500 }))
+  vi.stubGlobal('fetch', fetchMock)
+  const input = { resource: 'following', handle: 'ada', limit: 2 }
+  const page = await browse({ ...input, cursor: `${cursor.replace('|', '%7c')}%4012` })
+  expect(page.users?.map(user => user.id)).toEqual(['13', '14'])
+  expect(page.nextCursor).toBe(`${cursor}@14`)
+  expect((await browse({ ...input, cursor: `${cursor}@12` })).cache).toBe('hit')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
 test('disabled caching leaves overlapping origin requests independent', async () => {
   vi.stubEnv('CACHE_DISABLED', '1')
   let release!: () => void

@@ -809,15 +809,21 @@ async function hedged<T>(
   })
 }
 
+// The first field reaches zero at the end. The second keeps changing even
+// when every subsequent page is empty, so cursor equality cannot stop the walk.
+const CONNECTION_END = /^0\|\d+$/
+
 export async function fetchFxConnections(
   handle: string,
   relation: 'followers' | 'following',
   cursor?: string,
   count = 20,
 ): Promise<FxListResponse<FxAuthor>> {
+  if (cursor && CONNECTION_END.test(cursor)) return { results: [] }
   const query = encodeQuery({ cursor, count })
   const path = `2/profile/${encodeURIComponent(handle)}/${relation}?${query}`
   const data = await hedged((base, signal) => fxFetchJson<Partial<FxListResponse<FxAuthor>>>(path, signal, base), FX_CONNECTIONS_HEDGE_MS)
+  if (data.cursor?.bottom && CONNECTION_END.test(data.cursor.bottom)) delete data.cursor.bottom
   return { results: data.results ?? [], cursor: data.cursor }
 }
 
