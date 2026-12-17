@@ -111,7 +111,7 @@ The same header applies to JSON imports, NDJSON streams and `index=true` request
 | --- | --- | --- |
 | `since` | — | Oldest post to include. Omit to go as far back as upstream allows. |
 | `until` | now | Newest post to include, inclusive. |
-| `max_posts` | `500` | Most posts to return, newest first, maximum **5000**. `meta.truncated` is `true` when the range held more; continue with `until=<meta.next_until>` and drop the one boundary post you already have. |
+| `max_posts` | `500` | Most posts to return, newest first, maximum **5000**. `meta.truncated` is `true` when the range held more; continue with `until=<meta.next_until>` and deduplicate post IDs. |
 | `with_replies` | `true` | Include the account's replies. Replies are where tone, opinions and short-form style live; that is why they are on by default here and off on the paged profile read. |
 | `with_reposts` | `true` | Include reposts. A repost is returned as the **original** post with `reposted_by` set, so it carries the original's `id` and `created_at`. |
 | `only_replies` | `false` | Replies only. |

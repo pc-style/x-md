@@ -87,11 +87,27 @@ describe('importWithHistory', () => {
     expect(result.posts).toHaveLength(2)
   })
 
-  test('a failed backfill preserves the available posts and resumes at the archive boundary', async () => {
+  test('a filtered empty page can still continue at the gap', async () => {
+    const next = new Date(NOW - 50 * HOUR).toISOString()
+    vi.mocked(importProfilePosts).mockImplementationOnce(async input => {
+      const result = await fakeEngine(input)
+      result.posts = [post(NOW - HOUR)]
+      result.meta = { ...result.meta, truncated: true, next_until: next, warnings: ['page_missing'] }
+      return result
+    })
+    const result = await importWithHistory({ handle: 'ada', onlyReplies: true })
+    expect(result.meta).toMatchObject({ count: 0, truncated: true, next_until: next })
+  })
+
+  test.each(['timeout', 'network'])('a backfill %s preserves the available posts and resumes at the archive boundary', async failure => {
     const since = new Date(NOW - 10 * HOUR)
     await importWithHistory({ handle: 'ada', since })
-    vi.mocked(importProfilePosts).mockRejectedValueOnce(new ConvertError(502, 'Network failure', 'fxtwitter_network'))
-    const result = await importWithHistory({ handle: 'ada' })
+    const controller = new AbortController()
+    vi.mocked(importProfilePosts).mockImplementationOnce(async () => {
+      if (failure === 'timeout') controller.abort(new DOMException('Deadline', 'TimeoutError'))
+      throw controller.signal.reason ?? new ConvertError(502, 'Network failure', 'fxtwitter_network')
+    })
+    const result = await importWithHistory({ handle: 'ada', signal: controller.signal })
     expect(result.meta).toMatchObject({ count: 11, warnings: ['page_missing'], truncated: true, next_until: since.toISOString(), archive: { incomplete: true } })
   })
 

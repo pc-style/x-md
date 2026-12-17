@@ -198,14 +198,20 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
       for (let i = 0; i < flat.length; i += 2) entries.push({ id: flat[i], score: Number(flat[i + 1]) })
       if (!entries.length) return []
       // The REST response limit applies to the whole pipeline, not each
-      // HMGET. Decode one batch at a time instead of buffering the archive twice.
-      for (let offset = 0; offset < entries.length; offset += 500) {
-        const batch = entries.slice(offset, offset + 500)
+      // HMGET. Reuse the write batch size, with bounded parallel reads.
+      const readBatch = async (batch: Entry[]) => {
         const [reply] = await run<(string | null)[]>([['HMGET', k.posts, ...batch.map(entry => entry.id)]], 15_000)
         if (reply.error || reply.result?.length !== batch.length) throw new Error('Archive body lookup failed')
         reply.result.forEach((raw, i) => {
           if (raw) batch[i].post = JSON.parse(raw) as FxTweet
         })
+      }
+      for (let offset = 0; offset < entries.length;) {
+        const reads = []
+        for (let i = 0; i < 3 && offset < entries.length; i++, offset += WRITE_CHUNK) {
+          reads.push(readBatch(entries.slice(offset, offset + WRITE_CHUNK)))
+        }
+        await settleAll(reads)
       }
       return entries
     },
@@ -308,19 +314,20 @@ async function settleAll(tasks: Array<Promise<unknown> | undefined>): Promise<vo
  * Newest-first posts in [from, to] that pass `wanted`, at most `need` of them,
  * read in pages so a large archive is not pulled whole for a short answer.
  */
-async function readWanted(s: Store, handle: string, from: number, to: number, wanted: (post: FxTweet) => boolean, need: number, unfiltered: boolean): Promise<Entry[]> {
+async function readWanted(s: Store, handle: string, from: number, to: number, wanted: (post: FxTweet) => boolean, need: number, unfiltered: boolean, repair?: Set<string>): Promise<Entry[]> {
   const out: Entry[] = []
   const count = unfiltered ? need : Math.max(need * 2, READ_CHUNK)
-  let missing = false
+  const missing: string[] = []
   for (let offset = 0; ; offset += count) {
     const page = await s.range(handle, from, to, { offset, count })
     for (const entry of page) {
-      if (!entry.post) missing = true
+      if (!entry.post) missing.push(entry.id)
       else if (wanted(entry.post)) out.push(entry)
     }
     if (out.length >= need) return out.slice(0, need)
     if (page.length < count) {
-      if (missing) throw new Error('Archive is missing post bodies')
+      if (missing.length && !repair) throw new Error('Archive is missing post bodies')
+      for (const id of missing) repair?.add(id)
       return out
     }
   }
@@ -401,7 +408,8 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   // whether the archive already holds that many. The read runs alongside the
   // first walk; together with the walked posts it is the final body.
   const unfiltered = withReplies && withReposts && !onlyReplies
-  const archived = readWanted(s, handle, since ?? 0, until, wanted, maxPosts + 1, unfiltered)
+  const missing = new Set<string>()
+  const archived = readWanted(s, handle, since ?? 0, until, wanted, maxPosts + 1, unfiltered, missing)
 
   if (!index || index.incomplete || index.coverage_version !== COVERAGE_VERSION) {
     await settleAll([walk('refresh', since, until, maxPosts), archived])
@@ -432,7 +440,8 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
       try {
         await walk('backfill', since, top, Math.min(5000, maxPosts + above))
       } catch (error) {
-        if (!proven || !(error instanceof ConvertError) || error.status < 500 || error.code === 'import_busy') throw error
+        const deadline = input.signal?.aborted && input.signal.reason === error && input.signal.reason?.name === 'TimeoutError'
+        if (!proven || !(deadline || (error instanceof ConvertError && error.status >= 500 && error.code !== 'import_busy'))) throw error
         capped = true
         warnings.push('page_missing')
         resumeAt = coveredSince ?? top
@@ -447,6 +456,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   const stored = new Map<string, FxTweet>()
   for (const post of fresh) if (post.id) stored.set(post.id, post)
   const count = stored.size ? await s.put(handle, [...stored.values()]) : undefined
+  for (const id of missing) if (!stored.has(id)) throw new Error('Archive is missing post bodies')
   index = await record(s, handle, fresh, count, covered, warnings.length > 0, previous)
   added = fresh.length
 
@@ -470,10 +480,12 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   let posts = selected.slice(0, maxPosts + 1).map((entry) => entry.post!)
   const truncated = posts.length > maxPosts || capped
   if (truncated) posts = posts.slice(0, maxPosts)
-  if (warnings.length && !posts.length) throw new ConvertError(502, 'No matching posts were recovered. Retry the same range.', 'partial_upstream_failure', 10)
   const originals = posts.filter((post) => !isRepost(post))
   const oldest = originals.length ? postTime(originals[originals.length - 1]) : undefined
   const continuation = Math.min(until - 1, Math.max(resumeAt, oldest ?? -Infinity, index.covered_since ? Date.parse(index.covered_since) : 0))
+  if (warnings.length && !posts.length && (continuation >= until - 1 || continuation <= (since ?? 0))) {
+    throw new ConvertError(502, 'No matching posts were recovered. Retry the same range.', 'partial_upstream_failure', 10)
+  }
   const freshIds = new Set(fresh.map((post) => post.id))
   const sum = (key: 'windows' | 'pages' | 'retried_pages') => walks.reduce((a, w) => a + (w[key] ?? 0), 0)
   const meta: HistoryMeta = {

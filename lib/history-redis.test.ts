@@ -102,7 +102,7 @@ test('a warm Redis archive answers with the stored order, the walk laid over a b
 })
 
 test('a 3200-post read fits a store that limits the entire pipeline response', async () => {
-  const posts = Array.from({ length: 3200 }, (_, i) => post(NOW - i * 60_000))
+  const posts = Array.from({ length: 3200 }, (_, i) => ({ ...post(NOW - i * 60_000), text: 'Large post '.repeat(85) }))
   vi.mocked(importProfilePosts).mockResolvedValueOnce({ posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 110, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } })
   const input = { handle: 'ada', maxPosts: 3200 }
   await importWithHistory(input)
@@ -114,6 +114,13 @@ test('a 3200-post read fits a store that limits the entire pipeline response', a
   const result = await importWithHistory(input)
   expect(result.posts.map(p => p.id)).toEqual(posts.map(p => p.id))
   expect(result.meta.archive.served).toBe(3200)
+  const bodies = upstash.hashes.get('hist:ada:posts')!
+  bodies.delete(idAt(NOW))
+  await expect(importWithHistory(input)).rejects.toThrow('missing post bodies')
+  vi.mocked(importProfilePosts).mockResolvedValueOnce({ posts, meta: result.meta })
+  const repaired = await importWithHistory({ ...input, refresh: true })
+  expect(repaired.posts).toEqual(posts)
+  expect(bodies.has(idAt(NOW))).toBe(true)
 })
 
 test('every import restarts the archive expiry, including one the archive answers alone', async () => {

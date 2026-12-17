@@ -277,7 +277,10 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
   const withReposts = input.withReposts ?? true
   const onlyReplies = input.onlyReplies ?? false
   const maxPosts = clampInt(input.maxPosts, IMPORT_DEFAULT_MAX_POSTS, IMPORT_MAX_POSTS)
-  const concurrency = clampInt(input.concurrency, IMPORT_DEFAULT_CONCURRENCY, IMPORT_MAX_CONCURRENCY)
+  // Deep imports run one request per chain. On Workers, connections beyond
+  // six queue inside fetch, spending the page timeout before they can start.
+  const deepWorker = process.env.XMD_WORKER === '1' && maxPosts > HEDGED_WALK_MAX_POSTS
+  const concurrency = clampInt(input.concurrency ?? IMPORT_DEFAULT_CONCURRENCY, IMPORT_DEFAULT_CONCURRENCY, deepWorker ? 6 : IMPORT_MAX_CONCURRENCY)
   const until = input.until?.getTime() ?? Date.now()
   const since = input.since?.getTime()
   if (since !== undefined && since >= until) throw new ConvertError(400, '`since` must be earlier than `until`.', 'invalid_option')

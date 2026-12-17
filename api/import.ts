@@ -82,7 +82,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
   // A client that leaves stops the walk instead of leaving up to 32 chains running.
   const aborter = new AbortController()
   res.once('close', () => aborter.abort())
-  if (res.destroyed) aborter.abort()
+  if (res.destroyed) return
 
   // The import allowance is the deeper policy: spend one unit per walk.
   const charged = await chargeImport(quotaCaller)
