@@ -11,22 +11,31 @@ vi.mock('./motion', async () => {
 })
 vi.mock('./posthog', () => ({ captureLandingEvent: state.capture }))
 vi.mock('@vercel/analytics', () => ({ inject: vi.fn() }))
-vi.mock('./chrome-setup', () => ({ setupTheme: state.setupTheme, setupLinkPrefetch: vi.fn() }))
+vi.mock('./chrome-setup', () => ({ setupTheme: state.setupTheme, setupLinkPrefetch: vi.fn(), setupMobileMenu: vi.fn() }))
 
 afterEach(() => vi.unstubAllGlobals())
 
 test('conversion and theme controls work before optional motion finishes loading', async () => {
   const listeners = new Map<string, (event: Event) => void>()
   const form = { addEventListener: (name: string, listener: (event: Event) => void) => listeners.set(name, listener) }
-  const input = { value: 'https://x.com/ada/status/123' }
+  const input = { ...form, value: 'https://x.com/ada/status/123', removeAttribute: vi.fn(), setAttribute: vi.fn(), focus: vi.fn() }
+  const copy = { dataset: { copy: '' } }
+  const format = { value: 'markdown' }
+  const scope = { value: 'full' }
+  const controls: Record<string, unknown> = {
+    '[data-convert-form]': form, '[data-convert-input]': input,
+    '[data-options]': { ...form, querySelector: () => copy },
+    '#convert-format': format, '#convert-scope': scope,
+    '[data-sample]': { ...form, parentElement: {} },
+  }
   const app = {
     firstElementChild: {},
-    querySelector: (selector: string) => selector === '[data-convert-form]' ? form : selector === '[data-convert-input]' ? input : null,
+    querySelector: (selector: string) => controls[selector] ?? { ...form },
     querySelectorAll: () => [],
   }
   const open = vi.fn()
   vi.stubGlobal('document', { querySelector: () => app })
-  vi.stubGlobal('window', { location: { hostname: 'mdfromx.com' }, open })
+  vi.stubGlobal('window', { location: { hostname: 'mdfromx.com', origin: 'https://mdfromx.com' }, open })
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   try {
     await import('./main')
@@ -37,6 +46,17 @@ test('conversion and theme controls work before optional motion finishes loading
     expect(submit.defaultPrevented).toBe(true)
     expect(open).toHaveBeenCalledWith('/ada/status/123?thread=full', '_blank', 'noopener,noreferrer')
     expect(state.capture).toHaveBeenCalledWith('conversion_requested')
+    input.value = 'mobile.twitter.com/ada/status/00123/photo/2?s=42'
+    format.value = 'obsidian'
+    scope.value = 'off'
+    listeners.get('submit')!(submit)
+    expect(copy.dataset.copy).toBe('https://mdfromx.com/ada/status/123?thread=off&format=obsidian')
+    expect(open).toHaveBeenLastCalledWith('/ada/status/123?thread=off&format=obsidian', '_blank', 'noopener,noreferrer')
+    input.value = 'https://x.com.example/ada/status/123'
+    listeners.get('submit')!(submit)
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(copy.dataset.copy).toBe('')
+    expect(input.focus).toHaveBeenCalled()
   } finally {
     state.release()
     await state.motionReady

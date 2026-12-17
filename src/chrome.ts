@@ -50,27 +50,33 @@ export function headerHtml(options: { page: PageKind } & ChromeData) {
   // The count is read at build time and never guessed: without it the link is
   // the plain GitHub link.
   const stars = typeof options.stars === 'number' ? formatStars(options.stars) : null
+  const menuToggle = `<button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu" hidden>
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+  </button>`
+  const mobileMenu = `<div id="mobile-menu" class="mobile-menu">
+    ${NAV_ITEMS.map(item => `<a href="${item.href}">${item.label}</a>`).join('\n    ')}
+    <a href="${REPO_URL}">GitHub</a>
+  </div>`
   if (options.page === 'landing') {
     return `<header class="flight-header">
       <a href="/" class="flight-logo">x<span>.</span>md</a>
       <nav aria-label="Primary">
-        <a href="#agents">For agents</a>
+        <a href="#agents">Agents</a>
         <a href="/docs">Docs</a>
         <a href="${REPO_URL}" target="_blank" rel="noreferrer"${stars ? ` aria-label="GitHub, ${stars} stars"` : ''}>GitHub
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M2 12 12 2M3 2h9v9" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
         </a>
+        ${menuToggle}
       </nav>
+      ${mobileMenu}
     </header>`
   }
 
   const github = stars
     ? `<a href="${REPO_URL}" target="_blank" rel="noreferrer" class="nav-link nav-github hidden h-9 px-3 sm:flex" aria-label="GitHub, ${stars} stars">${GITHUB_MARK}<span class="nav-stars">${STAR}${stars}</span></a>`
     : `<a href="${REPO_URL}" target="_blank" rel="noreferrer" class="nav-link nav-github hidden h-9 px-3 sm:flex">${GITHUB_MARK}GitHub</a>`
-
-  const mobileItems = [
-    ...NAV_ITEMS.map((item) => `<a href="${item.href}">${item.label}</a>`),
-    `<a href="${REPO_URL}">GitHub${stars ? ` · ${stars} stars` : ''}</a>`,
-  ].join('\n      ')
 
   return `
   <header class="site-header">
@@ -81,18 +87,12 @@ export function headerHtml(options: { page: PageKind } & ChromeData) {
       </div>
       <div class="flex items-center gap-2">
         ${github}
-        ${themeToggle}
         <a href="/#convert" class="btn-primary h-9 px-4 text-[13.5px]">Convert</a>
-        <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-          </svg>
-        </button>
+        ${themeToggle}
+        ${menuToggle}
       </div>
     </nav>
-    <div id="mobile-menu" class="mobile-menu">
-      ${mobileItems}
-    </div>
+    ${mobileMenu}
   </header>`
 }
 

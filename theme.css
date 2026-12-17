@@ -106,6 +106,25 @@ header[data-blume-header] {
   header[data-blume-header] > div:has(> [data-blume-nav-toggle]) {
     display: contents;
   }
+
+  header[data-blume-header],
+  header[data-blume-header] > div:has([data-blume-search-open]) {
+    gap: 0;
+  }
+
+  header[data-blume-header] :is([data-blume-search-open], [data-blume-theme-toggle], [data-blume-nav-toggle]) {
+    width: var(--nav-target, 44px);
+    height: var(--nav-target, 44px);
+  }
+
+  header[data-blume-header] a[href$="#convert"] {
+    margin-inline-end: 4px;
+  }
+
+  aside[data-blume-nav-drawer] {
+    width: min(19rem, 86vw);
+    padding-inline: 12px;
+  }
 }
 
 header[data-blume-header] [data-blume-nav-toggle] {
@@ -114,6 +133,46 @@ header[data-blume-header] [data-blume-nav-toggle] {
 
 [data-blume-doc-grid] {
   max-width: var(--container-chrome);
+}
+
+[data-blume-nav-tree] .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-blume-nav-tree] .blume-nav-link {
+  display: grid;
+  align-items: center;
+}
+
+[data-blume-nav-tree] .blume-nav-summary {
+  gap: 8px;
+}
+
+/* Centre the 1px branch under the 14px icon, after 10px of link padding. */
+[data-blume-nav-tree] .blume-nav-summary + div {
+  margin-inline-start: 16.5px;
+  padding-inline-start: 7.5px;
+}
+
+[data-blume-nav-tree] .blume-nav-summary,
+[data-blume-nav-tree] a[aria-current="page"] {
+  font-weight: 700;
+}
+
+[data-blume-nav-tree] a[aria-current="page"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+[data-blume-nav-tree] a[aria-current="page"] svg {
+  color: inherit;
+}
+
+@media (width < 64rem), (pointer: coarse) {
+  [data-blume-nav-tree] :is(.blume-nav-link, .blume-nav-summary) {
+    min-height: 44px;
+  }
 }
 
 @media (min-width: 64rem) {
@@ -174,14 +233,22 @@ header[data-blume-header] a[href$="#convert"] {
   }
 }
 
-@media (width < 23rem) {
+@media (width < 25rem) {
   header[data-blume-header] {
-    padding-inline: 12px;
+    padding-inline: 16px 10px;
+  }
+
+  header[data-blume-header] a[href$="#convert"] svg {
+    display: none;
   }
 }
 
-@media (width < 25rem) {
-  header[data-blume-header] a[href$="#convert"] svg {
-    display: none;
+@media (width < 22rem) {
+  header[data-blume-header] {
+    --nav-target: 40px;
+    padding-inline: 12px 4px;
+  }
+  header[data-blume-header] a[href$="#convert"] {
+    padding-inline: 8px;
   }
 }
