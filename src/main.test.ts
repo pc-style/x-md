@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { inject } from '@vercel/analytics'
 
 const state = vi.hoisted(() => {
   let release!: () => void
@@ -20,11 +21,12 @@ test('conversion and theme controls work before optional motion finishes loading
   const form = { addEventListener: (name: string, listener: (event: Event) => void) => listeners.set(name, listener) }
   const input = { ...form, value: 'https://x.com/ada/status/123', removeAttribute: vi.fn(), setAttribute: vi.fn(), focus: vi.fn() }
   const copy = { dataset: { copy: '' } }
+  const options = Object.assign(new EventTarget(), { querySelector: () => copy })
   const format = { value: 'markdown' }
   const scope = { value: 'full' }
   const controls: Record<string, unknown> = {
     '[data-convert-form]': form, '[data-convert-input]': input,
-    '[data-options]': { ...form, querySelector: () => copy },
+    '[data-options]': options,
     '#convert-format': format, '#convert-scope': scope,
     '[data-sample]': { ...form, parentElement: {} },
   }
@@ -49,8 +51,9 @@ test('conversion and theme controls work before optional motion finishes loading
     input.value = 'mobile.twitter.com/ada/status/00123/photo/2?s=42'
     format.value = 'obsidian'
     scope.value = 'off'
-    listeners.get('submit')!(submit)
+    options.dispatchEvent(new Event('input'))
     expect(copy.dataset.copy).toBe('https://mdfromx.com/ada/status/123?thread=off&format=obsidian')
+    listeners.get('submit')!(submit)
     expect(open).toHaveBeenLastCalledWith('/ada/status/123?thread=off&format=obsidian', '_blank', 'noopener,noreferrer')
     input.value = 'https://x.com.example/ada/status/123'
     listeners.get('submit')!(submit)
@@ -61,4 +64,6 @@ test('conversion and theme controls work before optional motion finishes loading
     state.release()
     await state.motionReady
   }
+  await vi.dynamicImportSettled()
+  expect(inject).toHaveBeenCalledTimes(process.env.VERCEL === '1' ? 1 : 0)
 })

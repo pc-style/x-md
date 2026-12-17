@@ -31,6 +31,7 @@ export default defineConfig(({ mode }) => {
       setupFiles: ['./lib/test-setup.ts'],
     },
     define: {
+      'import.meta.env.VERCEL_BUILD': JSON.stringify(process.env.VERCEL ?? ''),
       'import.meta.env.VERCEL_ENV': JSON.stringify(process.env.VERCEL_ENV ?? 'development'),
     },
     build: {

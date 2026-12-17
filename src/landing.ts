@@ -12,6 +12,18 @@ const EXAMPLE_HANDLE = 'trq212'
 const EXAMPLE_ID = '2052809885763747935'
 const EXAMPLE_PATH = `/${EXAMPLE_HANDLE}/status/${EXAMPLE_ID}`
 
+function converterMenu(id: string, label: string, choices: Record<string, string>) {
+  const entries = Object.entries(choices)
+  const [value, text] = entries[0]
+  return `<button type="button" id="${id}" value="${value}" popovertarget="${id}-menu" aria-haspopup="menu">
+    <span class="sr-only">${label}: </span><span>${text}</span>
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="m3 5 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <div popover id="${id}-menu" role="menu" aria-label="${label}">
+    ${entries.map(([key, name]) => `<button type="button" role="menuitemradio" tabindex="-1" aria-checked="${key === value}" value="${key}">${name}</button>`).join('')}
+  </div>`
+}
+
 const SKILL_CMD = 'bunx skills add pc-style/x-md -g -y'
 const API_CMD = `curl 'https://mdfromx.com/api/v1/posts?url=https://x.com${EXAMPLE_PATH}'`
 
@@ -195,12 +207,8 @@ export function landingHtml(chrome: ChromeData = {}): string {
         <a class="flight-example" href="#how"><span>See how it works</span> <span aria-hidden="true">↓</span></a>
       </div>
       <div class="convert-tools" data-options hidden>
-        <select aria-label="Output format" id="convert-format">
-          <option value="markdown">Markdown</option><option value="obsidian">Obsidian</option><option value="json">JSON</option>
-        </select>
-        <select aria-label="Post scope" id="convert-scope">
-          <option value="full">Full thread</option><option value="off">Single post</option>
-        </select>
+        ${converterMenu('convert-format', 'Output format', { markdown: 'Markdown', obsidian: 'Obsidian', json: 'JSON' })}
+        ${converterMenu('convert-scope', 'Post scope', { full: 'Full thread', off: 'Single post' })}
         <button type="button" data-copy hidden>Copy link</button>
       </div>
       <p id="convert-error" role="alert"></p>
