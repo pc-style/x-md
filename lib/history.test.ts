@@ -35,7 +35,7 @@ function fakeEngine(input: ImportInput): Promise<ImportResult> {
   for (let ms = Math.floor(until / HOUR) * HOUR; ms >= since && posts.length < (input.maxPosts ?? 500); ms -= HOUR) posts.push(post(ms))
   for (const p of posts) input.onPost?.(p)
   const meta = { handle: input.handle, count: posts.length, until: new Date(until).toISOString(), truncated: false, floor_reached: since <= FLOOR && input.since === undefined, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: Math.ceil(posts.length / 30), pages: Math.ceil(posts.length / 30) + 1, retried_pages: 0, duration_ms: 5, estimated_rate_per_hour: 1, source: 'fxtwitter' as const }
-  return Promise.resolve({ profile: { screen_name: 'ada' }, posts, meta })
+  return Promise.resolve({ profile: { screen_name: 'ada' }, posts, meta, timelineFloor: meta.floor_reached ? new Date(FLOOR).toISOString() : undefined })
 }
 
 beforeEach(() => {
@@ -60,6 +60,18 @@ describe('history beyond the timeline', () => {
     expect(result.meta).toMatchObject({ count: 1003, truncated: true, next_until: new Date(FLOOR - 2 * HOUR - 1).toISOString(), historical_search: { pages: 2, added: 2 } })
     expect(browse).toHaveBeenLastCalledWith(expect.objectContaining({ caller: searchCaller, cursor: 'next', q: 'from:ada', require_live: true }))
     expect((await readHistoryIndex('ada'))?.count).toBe(1001)
+  })
+
+  test('a date continuation keeps distinct posts minted in one millisecond together', async () => {
+    const first = post(FLOOR - HOUR)
+    const tied = post(FLOOR - 2 * HOUR)
+    const other = { ...tied, id: String(BigInt(tied.id!) + 1n) }
+    vi.mocked(browse).mockResolvedValueOnce(page([first, tied, other])).mockResolvedValueOnce(page([tied, other]))
+    const input = { handle: 'ada', maxPosts: 2, searchCaller }
+    const a = await importWithHistory({ ...input, until: new Date(FLOOR - 1) })
+    expect(a.posts).toEqual([first])
+    const b = await importWithHistory({ ...input, until: new Date(a.meta.next_until!) })
+    expect(b.posts).toEqual([tied, other])
   })
 
   test('a repost below the timeline floor does not displace a newer indexed post', async () => {
