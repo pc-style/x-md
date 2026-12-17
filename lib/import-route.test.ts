@@ -48,7 +48,7 @@ test.each([{with_replies:'yes'},{only_replies:'true',with_replies:'false'},{max_
   expect(vi.mocked(rateLimit).mock.calls.some(([key])=>key.startsWith('import:'))).toBe(false)
 })
 
-test.each(['json', 'ndjson'])('refunds busy %s admission but keeps upstream failure charges', async format => {
+test.each(['json', 'ndjson'])('refunds both import windows once for %s server failures before any posts', async format => {
   for (const code of ['import_busy', 'upstream_unavailable'] as const) {
     vi.mocked(refundRateLimit).mockClear()
     vi.mocked(importWithHistory).mockRejectedValueOnce(new ConvertError(503, 'Unavailable', code, 5))
@@ -61,15 +61,31 @@ test.each(['json', 'ndjson'])('refunds busy %s admission but keeps upstream fail
     vi.spyOn(res, 'write').mockImplementation(() => true)
     vi.spyOn(res, 'end').mockImplementation(() => res)
     await handler(req, res)
-    // A busy walk gives back both anonymous windows it spent; an upstream failure keeps them.
-    expect(refundRateLimit).toHaveBeenCalledTimes(code === 'import_busy' ? 2 : 0)
-    if (code === 'import_busy') {
-      expect(refundRateLimit).toHaveBeenCalledWith('import:ip:unknown', 3600, expect.any(Number))
-      expect(refundRateLimit).toHaveBeenCalledWith('import:ip-day:unknown', 86400, expect.any(Number))
-    }
+    expect(refundRateLimit).toHaveBeenCalledTimes(2)
+    expect(refundRateLimit).toHaveBeenCalledWith('import:ip:unknown', 3600, expect.any(Number))
+    expect(refundRateLimit).toHaveBeenCalledWith('import:ip-day:unknown', 86400, expect.any(Number))
     // The walk's admission slot is charged to the same caller as its import allowance.
     expect(vi.mocked(importWithHistory).mock.lastCall?.[0].owner).toEqual({ kind: 'ip', id: 'unknown' })
   }
+})
+
+test.each(['disconnect', 'post'])('keeps the import charge after an NDJSON %s', async reason => {
+  const req = new IncomingMessage(new Socket()) as VercelRequest
+  req.method = 'GET'; req.query = { handle: 'ada', format: 'ndjson' }
+  const res = new ServerResponse(req) as VercelResponse
+  res.status = status => { res.statusCode = status; return res }
+  vi.spyOn(res, 'flushHeaders').mockImplementation(() => {})
+  const write = vi.spyOn(res, 'write').mockImplementation(() => true)
+  vi.spyOn(res, 'end').mockImplementation(() => res)
+  vi.mocked(refundRateLimit).mockClear()
+  vi.mocked(importWithHistory).mockImplementationOnce(async input => {
+    if (reason === 'disconnect') res.emit('close')
+    else input.onPost?.({ id: '1', text: 'first' } as never)
+    throw new ConvertError(502, 'Failed', 'partial_upstream_failure')
+  })
+  await handler(req, res)
+  expect(write).toHaveBeenCalledTimes(reason === 'disconnect' ? 1 : 2)
+  expect(refundRateLimit).not.toHaveBeenCalled()
 })
 
 test('an archive store failure on index=true answers with problem details instead of escaping the handler', async () => {

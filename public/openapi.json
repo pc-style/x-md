@@ -11514,7 +11514,7 @@
           },
           "next_until": {
             "type": "string",
-            "description": "Continuation upper bound for a capped import. Preserve since, deduplicate IDs; warnings require retrying the original range."
+            "description": "Continuation upper bound for a capped or interrupted import. Preserve since and filters, and deduplicate IDs across overlapping pages. Retry the original range if a warning has no continuation."
           },
           "covered_since": {
             "type": "string",

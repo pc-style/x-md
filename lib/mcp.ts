@@ -64,7 +64,7 @@ export const MCP_INSTRUCTIONS = [
   'Use x_md_get_profile to learn who an account is and what it has posted recently.',
   'Use x_md_search_posts to find current public discussion on a topic or to locate an account by name.',
   'Use x_md_get_followers and x_md_get_following to page through an account’s public connections.',
-  'Use x_md_import_posts to pull an account’s post history over a date range as raw post objects; when it returns next_arguments, call it again with exactly those arguments to continue into older posts, and drop the one boundary post you already have. Imports are metered separately: 3 per hour and 5 per day per address without a key.',
+  'Use x_md_import_posts to pull an account’s post history over a date range as raw post objects; when it returns next_arguments, call it again with exactly those arguments and deduplicate post IDs across overlapping pages. Imports are metered separately: 3 per hour and 5 per day per address without a key.',
   'Every x_md_ tool is read-only: none of them post, reply, like, follow, or read protected accounts, direct messages, or Lists.',
   'When the user hits a problem with x.md, or asks for something it does not support, use submit_feedback to send a bug report, feature request, question, or praise to the x.md team; include the tool call or URL involved and leave out personal data.',
   'submit_feedback is the only tool that writes anything, and it writes to the x.md feedback inbox, never to X.',

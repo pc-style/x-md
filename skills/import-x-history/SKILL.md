@@ -26,7 +26,7 @@ response: `{ "profile": {...}, "posts": [...], "meta": {...} }`
 
 - `posts` — newest first, raw upstream fields untouched: `id`, `text`, `created_at`, `author`, `replying_to`, `quote`, `reposted_by`, `media`, `poll`, `likes`, `replies`, `retweets`, `quotes`, `views`, `bookmarks`, `url`
 - `meta.count`, `meta.oldest`, `meta.newest` — what you got
-- `meta.truncated` — `true` when capped or incomplete; continue with `until=<meta.next_until>`, preserving `since` and deduplicating IDs. If `meta.warnings` is present, retry the same range before advancing
+- `meta.truncated` — `true` when capped or incomplete; continue with `until=<meta.next_until>`, preserving `since` and deduplicating IDs. If `meta.warnings` is present without a continuation, retry the same range
 - `meta.floor_reached` — `true` when accessible history was exhausted, including reaching account creation. This does not prove all published posts are available
 - `meta.archive.served` / `.added` — archive entries read versus entries fetched/written; added includes overlaps and updates, not just new unique IDs
 
@@ -79,7 +79,7 @@ post lines are buffered until the final selection is known, newest first, matchi
   - `400 invalid_option` — bad date, `since` ≥ `until`, or a count out of range
   - `404 not_found` — unknown, suspended or protected account
   - `429 rate_limited` — wait `Retry-After` seconds
-  - `503 import_busy` — fresh-walk or per-handle capacity is occupied; import allowance is refunded, ordinary request quota still applies
+  - `503 import_busy` — fresh-walk or per-handle capacity is occupied. Server failures before any output refund the import allowance; ordinary request quota still applies
   - `503 upstream_rate_limited` / `upstream_unavailable` — wait at least `Retry-After`, add jitter, then retry the identical request at most twice
 - three fresh walks are admitted across the hosted service, one per caller with one held for API keys; queue demand. This is an admission limit, not a throughput guarantee
 - repost timestamps describe the original post, not the repost event; use profile cursor pagination when timeline position matters

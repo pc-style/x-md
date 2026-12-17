@@ -303,7 +303,7 @@ export interface ImportMeta {
   readonly until: string
   /** ISO 8601 time of the oldest original post returned. */
   readonly oldest?: string
-  /** Continuation upper bound for a capped import. Preserve since, deduplicate IDs; warnings require retrying the original range. */
+  /** Continuation upper bound for a capped or interrupted import. Preserve since and filters, and deduplicate IDs across overlapping pages. Retry the original range if a warning has no continuation. */
   readonly next_until?: string
   /** Lower bound of the conservatively covered interval. */
   readonly covered_since?: string

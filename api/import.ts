@@ -79,19 +79,21 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).send(JSON.stringify({ handle: options.handle, archive: archive ?? null, persistent: historyPersistent() }))
   }
 
+  // A client that leaves stops the walk instead of leaving up to 32 chains running.
+  const aborter = new AbortController()
+  res.once('close', () => aborter.abort())
+  if (res.destroyed) return
+
   // The import allowance is the deeper policy: spend one unit per walk.
   const charged = await chargeImport(quotaCaller)
   if ('refused' in charged) {
     applyExhaustedQuota(res, quota, charged.refused.policy, charged.refused.retryAfter ?? 1)
     return sendProblem(res, problemDetails('rate_limited', { instance, detail: charged.refused.message, retryAfter: charged.refused.retryAfter }), accept, req.method)
   }
-  applyRequestQuota(res, await settleRequestQuota(quota, 'import', quotaCaller))
-
-  // A client that leaves stops the walk instead of leaving up to 32 chains running.
-  const aborter = new AbortController()
-  res.once('close', () => aborter.abort())
 
   if (format === 'ndjson') {
+    // Once flushed, these headers cannot reflect a later refund.
+    applyRequestQuota(res, await settleRequestQuota(quota, 'import', quotaCaller))
     // Emit the final selection so NDJSON and JSON agree. The trailing meta
     // line is required to distinguish completion from a broken connection.
     res.status(200)
@@ -100,7 +102,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     res.flushHeaders()
     let streamedPosts = 0
     try {
-      const result = await runImport(options, quotaCaller, charged.charge, { signal: aborter.signal, onPost: (post) => { streamedPosts += 1; res.write(`${JSON.stringify({ post })}\n`) } })
+      const result = await runImport(options, quotaCaller, charged.charge, { signal: aborter.signal, onPost: (post) => { res.write(`${JSON.stringify({ post })}\n`); streamedPosts += 1 } })
       res.write(`${JSON.stringify({ meta: result.meta, profile: result.profile })}\n`)
     } catch (error) {
       if (!(error instanceof ConvertError)) console.error(error)
@@ -112,6 +114,7 @@ async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const result = await runImport(options, quotaCaller, charged.charge, { signal: aborter.signal })
+    applyRequestQuota(res, await settleRequestQuota(quota, 'import', quotaCaller))
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.setHeader('X-Result-Count', String(result.meta.count))
     res.setHeader('X-Import-Pages', String(result.meta.pages))
@@ -119,8 +122,8 @@ async function handler(req: VercelRequest, res: VercelResponse) {
     res.setHeader('X-Archive-Store', historyPersistent() ? 'redis' : 'memory')
     return res.status(200).send(JSON.stringify(result))
   } catch (error) {
-    // A busy refusal gave its import back; republish the counters so the headers show it.
-    if (error instanceof ConvertError && error.code === 'import_busy') applyRequestQuota(res, await settleRequestQuota(quota, 'import', quotaCaller))
+    // Read the counters after any refund, just as the MCP transport does.
+    applyRequestQuota(res, await settleRequestQuota(quota, 'import', quotaCaller))
     if (error instanceof ConvertError && error.status === 404) {
       const { status, headers, body } = notFoundResponse({ instance, accept: 'application/json', detail: browseNotFoundDetail('profile', options.handle, error.message), code: 'not_found', fallback: 'json' })
       for (const [key, value] of Object.entries(headers)) res.setHeader(key, value)

@@ -1265,7 +1265,7 @@ function schemas(): Record<string, JsonSchema> {
         since: str('The requested lower bound, ISO 8601. Absent when the import went as far back as it could.'),
         until: str('The upper bound that was used, ISO 8601.'),
         oldest: str('ISO 8601 time of the oldest original post returned.'),
-        next_until: str('Continuation upper bound for a capped import. Preserve since, deduplicate IDs; warnings require retrying the original range.'),
+        next_until: str('Continuation upper bound for a capped or interrupted import. Preserve since and filters, and deduplicate IDs across overlapping pages. Retry the original range if a warning has no continuation.'),
         covered_since: str('Lower bound of the conservatively covered interval.'),
         newest: str('ISO 8601 time of the newest original post returned.'),
         truncated: { type: 'boolean', description: 'True when the range exceeded `max_posts` or a missing upstream page left it incomplete.' },

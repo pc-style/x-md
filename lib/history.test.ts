@@ -6,6 +6,7 @@ vi.mock('./import.js', async () => {
 })
 
 import { importProfilePosts, type ImportInput, type ImportResult } from './import.js'
+import { ConvertError } from './errors.js'
 import type { FxTweet } from './fxtwitter.js'
 import { importWithHistory, readHistoryIndex, resetHistoryStore } from './history.js'
 
@@ -69,6 +70,45 @@ describe('importWithHistory', () => {
     expect(vi.mocked(importProfilePosts)).toHaveBeenCalledTimes(1)
     expect(complete.meta.archive.incomplete).toBe(false)
     expect(complete.meta.warnings).toBeUndefined()
+  })
+
+  test('a newer gap takes precedence over older results in both the stream and the continuation', async () => {
+    const next = new Date(NOW - 10 * HOUR).toISOString()
+    vi.mocked(importProfilePosts).mockImplementationOnce(async input => {
+      const result = await fakeEngine(input)
+      result.posts = [post(NOW), post(NOW - 25 * HOUR)]
+      result.meta = { ...result.meta, truncated: true, next_until: next, warnings: ['page_missing'] }
+      return result
+    })
+    const streamed: FxTweet[] = []
+    const result = await importWithHistory({ handle: 'ada', until: new Date(NOW), onPost: p => streamed.push(p) })
+    expect(result.meta.next_until).toBe(next)
+    expect(streamed).toEqual(result.posts)
+    expect(result.posts).toHaveLength(2)
+  })
+
+  test('a filtered empty page can still continue at the gap', async () => {
+    const next = new Date(NOW - 50 * HOUR).toISOString()
+    vi.mocked(importProfilePosts).mockImplementationOnce(async input => {
+      const result = await fakeEngine(input)
+      result.posts = [post(NOW - HOUR)]
+      result.meta = { ...result.meta, truncated: true, next_until: next, warnings: ['page_missing'] }
+      return result
+    })
+    const result = await importWithHistory({ handle: 'ada', onlyReplies: true })
+    expect(result.meta).toMatchObject({ count: 0, truncated: true, next_until: next })
+  })
+
+  test.each(['timeout', 'network'])('a backfill %s preserves the available posts and resumes at the archive boundary', async failure => {
+    const since = new Date(NOW - 10 * HOUR)
+    await importWithHistory({ handle: 'ada', since })
+    const controller = new AbortController()
+    vi.mocked(importProfilePosts).mockImplementationOnce(async () => {
+      if (failure === 'timeout') controller.abort(new DOMException('Deadline', 'TimeoutError'))
+      throw controller.signal.reason ?? new ConvertError(502, 'Network failure', 'fxtwitter_network')
+    })
+    const result = await importWithHistory({ handle: 'ada', signal: controller.signal })
+    expect(result.meta).toMatchObject({ count: 11, warnings: ['page_missing'], truncated: true, next_until: since.toISOString(), archive: { incomplete: true } })
   })
 
   test('a later import only tops up the gap and serves the rest from the archive', async () => {
