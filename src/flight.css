@@ -182,6 +182,8 @@
 }
 .convert-tools [popover] {
   @apply fixed inset-auto m-0 w-40 rounded-2xl bg-white p-1.5;
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
   color: var(--flight-ink);
   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 9%, transparent),
     0 8px 24px -6px color-mix(in srgb, currentColor 24%, transparent);

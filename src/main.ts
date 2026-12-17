@@ -47,8 +47,9 @@ function setupConverterMenu(trigger: HTMLButtonElement) {
     const rect = trigger.getBoundingClientRect()
     const x = rect.left + (rect.width - menu.offsetWidth) / 2
     const above = rect.bottom + menu.offsetHeight > innerHeight - 4 && rect.top > innerHeight - rect.bottom
+    const y = above ? rect.top - menu.offsetHeight : rect.bottom
     menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`
-    menu.style.top = `${above ? rect.top - menu.offsetHeight : rect.bottom}px`
+    menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`
   }
   menu.addEventListener('beforetoggle', event => {
     if ((event as ToggleEvent).newState === 'open') {
