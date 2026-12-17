@@ -126,7 +126,7 @@ test('an extra encoding layer preserves both connection cursor precision and off
     ? Response.json({ results: users }) : new Response('{}', { status: 500 }))
   vi.stubGlobal('fetch', fetchMock)
   const input = { resource: 'following', handle: 'ada', limit: 2 }
-  const page = await browse({ ...input, cursor: `${cursor.replace('|', '%7c')}%4012` })
+  const page = await browse({ ...input, cursor: encodeURIComponent(`${cursor}@12`).toLowerCase() })
   expect(page.users?.map(user => user.id)).toEqual(['13', '14'])
   expect(page.nextCursor).toBe(`${cursor}@14`)
   expect((await browse({ ...input, cursor: `${cursor}@12` })).cache).toBe('hit')
