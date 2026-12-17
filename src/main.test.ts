@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { inject } from '@vercel/analytics'
 
 const state = vi.hoisted(() => {
   let release!: () => void
@@ -49,8 +50,9 @@ test('conversion and theme controls work before optional motion finishes loading
     input.value = 'mobile.twitter.com/ada/status/00123/photo/2?s=42'
     format.value = 'obsidian'
     scope.value = 'off'
-    listeners.get('submit')!(submit)
+    listeners.get('input')!(new Event('input'))
     expect(copy.dataset.copy).toBe('https://mdfromx.com/ada/status/123?thread=off&format=obsidian')
+    listeners.get('submit')!(submit)
     expect(open).toHaveBeenLastCalledWith('/ada/status/123?thread=off&format=obsidian', '_blank', 'noopener,noreferrer')
     input.value = 'https://x.com.example/ada/status/123'
     listeners.get('submit')!(submit)
@@ -61,4 +63,6 @@ test('conversion and theme controls work before optional motion finishes loading
     state.release()
     await state.motionReady
   }
+  await vi.dynamicImportSettled()
+  expect(inject).toHaveBeenCalledTimes(process.env.VERCEL === '1' ? 1 : 0)
 })

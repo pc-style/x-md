@@ -4,10 +4,8 @@ import { setupLinkPrefetch, setupMobileMenu, setupTheme } from './chrome-setup'
 import { STATUS_PATH } from '../lib/conversion-surface'
 import { PARALLEL_HOSTS } from '../lib/domain-pages'
 
-// Vercel Web Analytics for the landing page (docs pages are a separate static
-// build). Off the critical path: it lands after load, on first intent, or when
-// the page is hidden.
-whenUseful(loadWebAnalytics)
+// Worker builds also set VERCEL_ENV=production, but only Vercel serves /_vercel/insights.
+if (import.meta.env.VERCEL_BUILD === '1') whenUseful(loadWebAnalytics)
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 
@@ -31,6 +29,72 @@ function statusPathFromUrl(raw: string): string | null {
   }
 }
 
+function setupConverterMenu(trigger: HTMLButtonElement) {
+  const menu = trigger.nextElementSibling as HTMLElement
+  const items = Array.from(menu.querySelectorAll('button'))
+  if (typeof menu.showPopover !== 'function') {
+    const select = document.createElement('select')
+    select.id = trigger.id
+    select.setAttribute('aria-label', menu.getAttribute('aria-label')!)
+    for (const item of items) select.add(new Option(item.textContent!, item.value))
+    select.value = trigger.value
+    trigger.replaceWith(select)
+    menu.remove()
+    return
+  }
+
+  const place = () => {
+    const rect = trigger.getBoundingClientRect()
+    const x = rect.left + (rect.width - menu.offsetWidth) / 2
+    const above = rect.bottom + menu.offsetHeight > innerHeight - 4 && rect.top > innerHeight - rect.bottom
+    menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`
+    menu.style.top = `${above ? rect.top - menu.offsetHeight : rect.bottom}px`
+  }
+  menu.addEventListener('beforetoggle', event => {
+    if ((event as ToggleEvent).newState === 'open') {
+      requestAnimationFrame(place)
+      window.addEventListener('resize', place)
+      window.addEventListener('scroll', place)
+    } else {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place)
+    }
+  })
+  trigger.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    if (!menu.matches(':popover-open')) trigger.click()
+    items[event.key === 'ArrowDown' ? 0 : items.length - 1].focus()
+  })
+  menu.addEventListener('keydown', event => {
+    const index = items.indexOf(event.target as HTMLButtonElement)
+    const count = items.length
+    switch (event.key) {
+      case 'Tab': menu.hidePopover(); trigger.focus(); return
+      case 'Home': items[0].focus(); break
+      case 'End': items[count - 1].focus(); break
+      case 'ArrowDown': items[(index + 1) % count].focus(); break
+      case 'ArrowUp': items[(index + count - 1) % count].focus(); break
+      default: return
+    }
+    event.preventDefault()
+  })
+  for (const item of items) {
+    item.autofocus = item.value === trigger.value
+    item.addEventListener('click', () => {
+      trigger.value = item.value
+      trigger.querySelector('span:last-of-type')!.textContent = item.textContent
+      for (const choice of items) {
+        choice.autofocus = choice === item
+        choice.setAttribute('aria-checked', String(choice === item))
+      }
+      menu.hidePopover()
+      trigger.focus()
+      trigger.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+}
+
 function setupConvertForm(root: HTMLElement) {
   const form = root.querySelector<HTMLFormElement>('[data-convert-form]')
   const input = root.querySelector<HTMLInputElement>('[data-convert-input]')
@@ -41,8 +105,9 @@ function setupConvertForm(root: HTMLElement) {
   const label = root.querySelector<HTMLElement>('[type=submit] span')!
   const error = root.querySelector<HTMLElement>('#convert-error')!
   const options = root.querySelector<HTMLElement>('[data-options]')!
-  const format = root.querySelector<HTMLSelectElement>('#convert-format')!
-  const scope = root.querySelector<HTMLSelectElement>('#convert-scope')!
+  root.querySelectorAll<HTMLButtonElement>('[data-options] [popovertarget]').forEach(setupConverterMenu)
+  const format = root.querySelector<HTMLButtonElement | HTMLSelectElement>('#convert-format')!
+  const scope = root.querySelector<HTMLButtonElement | HTMLSelectElement>('#convert-scope')!
   const copy = options.querySelector<HTMLButtonElement>('[data-copy]')!
   form.noValidate = true
   input.type = 'text'
@@ -73,7 +138,7 @@ function setupConvertForm(root: HTMLElement) {
   sample.addEventListener('click', () => replace(sample.dataset.sample!))
   clear.addEventListener('click', () => replace(''))
   input.addEventListener('input', update)
-  options.addEventListener('change', update)
+  options.addEventListener('input', update)
   update()
   form.addEventListener('submit', (e) => {
     e.preventDefault()

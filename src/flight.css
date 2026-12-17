@@ -164,18 +164,50 @@
   cursor: pointer;
   min-height: 44px;
 }
-.convert-tools select {
-  field-sizing: content;
-}
-.convert-tools button {
-  min-width: 9ch;
+.convert-tools :is([data-sample], [data-copy]) {
+  min-width: 7ch;
   color: var(--flight-ink);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.convert-tools :is(button, select):hover {
+.convert-tools > :is(button:hover, select:hover, [popovertarget]:has(+ :popover-open)) {
   color: var(--flight-blue);
-  text-decoration: underline;
+}
+.convert-tools [popovertarget] {
+  @apply flex items-center justify-center gap-1 rounded-full;
+  width: 6.6em;
+}
+.convert-tools [popovertarget]:has(+ :popover-open) svg {
+  rotate: 180deg;
+}
+.convert-tools [popover] {
+  @apply fixed inset-auto m-0 w-40 rounded-2xl bg-white p-1.5;
+  color: var(--flight-ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 9%, transparent),
+    0 8px 24px -6px color-mix(in srgb, currentColor 24%, transparent);
+}
+.convert-tools [role=menuitemradio] {
+  @apply flex w-full items-center justify-between rounded-[10px] px-3;
+}
+.convert-tools [aria-checked=true] {
+  color: var(--flight-blue);
+}
+.convert-tools [aria-checked=true]::after {
+  content: '';
+  width: 7px;
+  height: 12px;
+  margin: -3px 3px 0 0;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.convert-tools [role=menuitemradio]:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--flight-blue) 8%, white);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .convert-tools [popovertarget] svg {
+    transition: rotate 150ms ease-out;
+  }
 }
 .convert-tools [data-copied] {
   text-decoration: none;

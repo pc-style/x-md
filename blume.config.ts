@@ -101,7 +101,10 @@ export default defineConfig({
   // PostHog loads through the landing page's own module (`src/posthog.ts`), under
   // the same production and privacy gating; `vite.docs-analytics.config.ts`
   // builds its loader to `/docs/analytics.js` after this build.
-  analytics: [vercel(), script({ src: '/docs/analytics.js', attributes: { type: 'module' } })],
+  analytics: [
+    ...(process.env.VERCEL === '1' ? [vercel()] : []),
+    script({ src: '/docs/analytics.js', attributes: { type: 'module' } }),
+  ],
   agents: {
     llmsTxt: true,
     skills: './skills',
