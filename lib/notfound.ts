@@ -140,7 +140,7 @@ export function notFoundHtml(path?: string, detail?: string, links: ProblemLink[
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>404 Not Found - x.md</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <meta name="robots" content="noindex">
 <link rel="alternate" type="text/markdown" href="/404.md">
 <script>try{if(localStorage.getItem('blume-theme')==='light')document.documentElement.dataset.theme='light'}catch{}</script>
