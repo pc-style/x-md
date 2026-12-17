@@ -1,5 +1,11 @@
 # mdfromx
 
+## 0.1.4
+
+### Patch Changes
+
+- 7bef8d1: Clarify how to resume an interrupted bulk import with `next_until` and deduplicate overlapping posts.
+
 ## 0.1.3
 
 ### Patch Changes
