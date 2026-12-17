@@ -532,7 +532,7 @@ async function importHistory(input: HistoryInput, snapshot?: HistoryIndex): Prom
     const reachedFrom = !result.meta.truncated
     if (!result.meta.warnings?.length) covered.push({
       since: reachedFrom && result.meta.floor_reached ? undefined : reachedFrom ? from : (result.meta.next_until ? Date.parse(result.meta.next_until) : result.meta.oldest ? Date.parse(result.meta.oldest) : to),
-      until: to, floor: reachedFrom && result.meta.floor_reached, timelineFloor: result.meta.oldest,
+      until: to, floor: reachedFrom && result.meta.floor_reached, timelineFloor: result.timelineFloor ?? result.meta.oldest,
     })
     return result
   }

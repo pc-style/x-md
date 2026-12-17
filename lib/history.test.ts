@@ -96,7 +96,9 @@ describe('history beyond the timeline', () => {
     await importWithHistory({ handle: 'ada', since: new Date(FLOOR - 101 * HOUR), until: new Date(FLOOR - 99 * HOUR) })
     vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
       const result = await fakeEngine(options)
-      result.meta.oldest = new Date(FLOOR).toISOString()
+      result.timelineFloor = new Date(FLOOR).toISOString()
+      result.meta.oldest = new Date(FLOOR - 90 * HOUR).toISOString()
+      result.posts.push(post(FLOOR - 90 * HOUR))
       return result
     })
     await importWithHistory({ handle: 'ada', maxPosts: 3200, refresh: true })
