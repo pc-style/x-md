@@ -98,6 +98,18 @@ test('the cache lookup overlaps the front-door charge, and a rejection answers 4
   expect(commands).toEqual(['GET'])
 })
 
+test.each(['followers', 'following'])('a redacted %s cursor stops retries before the cache or provider', async resource => {
+  const { commands } = sharedStore()
+  vi.mocked(chargeRequestQuota).mockResolvedValueOnce(verdict(true))
+  const { req, res, body } = exchange({ resource, handle: 'ada', cursor: 'v1.REDACTED', limit: '100', format: 'json' }, 'application/json')
+  await handler(req, res)
+  expect(res.statusCode).toBe(400)
+  expect(JSON.parse(body())).toMatchObject({ code: 'invalid_option', detail: expect.stringContaining('nextCursor') })
+  expect(res.getHeader('Retry-After')).toBeUndefined()
+  expect(fetchFxConnections).not.toHaveBeenCalled()
+  expect(commands).toEqual([])
+})
+
 test('a malformed Bearer token is refused before any store command or quota charge', async () => {
   const { commands } = sharedStore()
   resetKv()

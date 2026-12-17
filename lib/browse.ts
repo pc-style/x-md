@@ -632,6 +632,10 @@ export async function browse(input: BrowseInput, options: BrowseOptions = {}): P
   // split one result across entries. X handles are case-insensitive.
   const search = resource === 'search'
   const connections = resource === 'followers' || resource === 'following'
+  // Both providers answer 500 for redaction markers, prompting endless retries.
+  if (connections && input.cursor && /^(?:v\d+\.)?REDACTED(?:@\d+)?$/i.test(input.cursor)) {
+    throw new ConvertError(400, '`cursor` was redacted. Pass the original nextCursor from the previous response, or omit cursor to restart from the first page.', 'invalid_option')
+  }
   // Some clients copy the encoded continuation into a query builder. Only
   // unwrap the known numeric connection format, never arbitrary opaque tokens.
   if (connections && input.cursor && /^(?:\d+(?:\||%7c)\d+(?:(?:@|%40)\d+)?|%40\d+)$/i.test(input.cursor)) {
