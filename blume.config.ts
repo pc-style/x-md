@@ -7,10 +7,7 @@ import githubLight from 'shiki/themes/github-light.mjs'
 import type { ThemeRegistration } from 'shiki'
 
 /**
- * GitHub's themes with darker (light) and lighter (dark) comments. Their stock
- * `#6a737d` is 4.10:1 on the dark docs surface (`#080b09`) and 4.45:1 on the
- * light one (`#f7f6f2`), under the 4.5:1 that 13px code needs. These are the
- * comment colours GitHub's own current themes use.
+ * Use GitHub’s higher-contrast comment colours for small code samples.
  */
 const withComments = (theme: ThemeRegistration, foreground: string): ThemeRegistration => ({
   ...theme,
@@ -36,6 +33,7 @@ const satoshi: LocalFontConfig = {
     { src: 'public/fonts/satoshi-400-b4e41e08.woff2', weight: 400 },
     { src: 'public/fonts/satoshi-500-5e66a0b1.woff2', weight: 500 },
     { src: 'public/fonts/satoshi-700-03127b3b.woff2', weight: 700 },
+    { src: 'public/fonts/satoshi-900-f4d41ea8.woff2', weight: 900 },
     { src: 'public/fonts/satoshi-400-italic-c38203b7.woff2', weight: 400, style: 'italic' },
     { src: 'public/fonts/satoshi-500-italic-0a3f54a4.woff2', weight: 500, style: 'italic' },
     { src: 'public/fonts/satoshi-700-italic-b2f9998d.woff2', weight: 700, style: 'italic' },
@@ -46,11 +44,10 @@ export default defineConfig({
   title: 'x.md docs',
   description: 'Read X posts, search, and profiles as Markdown or JSON. Start with one request.',
   basePath: '/docs',
-  logo: { text: 'x.md', href: '/' },
   content: { root: 'docs' },
   deployment: { site: 'https://mdfromx.com' },
   theme: {
-    accent: 'green',
+    accent: 'blue',
     radius: 'lg',
     // Dark by default, as the landing page is; both store an explicit choice
     // under the same `blume-theme` key, and that choice still wins.
@@ -61,27 +58,38 @@ export default defineConfig({
     },
   },
   navigation: {
+    // Start expanded so Blume embeds every link. A closed group fetches an
+    // extensionless fragment that the mirror and static preview don't serve.
     sidebar: [
       '/',
       {
-        label: 'API',
+        label: 'API endpoints',
         icon: 'code',
-        items: [
-          '/posts',
-          '/search',
-          '/profiles',
-          '/bulk-import',
-          '/x-circle',
-          '/pagination',
-          '/responses',
-          '/reliability',
-          '/errors',
-          '/versioning',
-        ],
+        display: 'group',
+        collapsed: false,
+        items: ['/posts', '/search', '/profiles'],
       },
-      '/sdk',
-      '/agents',
-      '/mcp',
+      {
+        label: 'Guides',
+        icon: 'book-open',
+        display: 'group',
+        collapsed: false,
+        items: ['/bulk-import', '/x-circle'],
+      },
+      {
+        label: 'API reference',
+        icon: 'file-text',
+        display: 'group',
+        collapsed: false,
+        items: ['/pagination', '/responses', '/reliability', '/errors', '/versioning'],
+      },
+      {
+        label: 'Integrations',
+        icon: 'plug',
+        display: 'group',
+        collapsed: false,
+        items: ['/sdk', '/agents', '/mcp'],
+      },
     ],
     // Blume prefixes navigation links with /docs; step back to the site root.
     actions: [{ label: 'Website', href: '/../' }],
@@ -109,11 +117,11 @@ export default defineConfig({
       logo: 'public/logo.svg',
       site: 'mdfromx.com/docs',
       palette: {
-        background: '#f7f6f2',
-        foreground: '#1a1915',
-        muted: '#6e6b62',
-        accent: '#146c43',
-        border: '#e5e2d9',
+        background: '#ffffff',
+        foreground: '#0c2039',
+        muted: '#415674',
+        accent: '#0769f5',
+        border: '#dae7f5',
       },
     },
     x: { handle: '@pcstyle53', creator: '@pcstyle53' },

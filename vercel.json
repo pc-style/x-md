@@ -14,7 +14,7 @@
       "maxDuration": 120
     },
     "api/site.ts": {
-      "includeFiles": "{dist/**,docs-assets/fonts/**,public/logo.svg}"
+      "includeFiles": "{dist/**,docs-assets/sky.jpg,public/fonts/**,public/logo.svg}"
     }
   },
   "rewrites": [

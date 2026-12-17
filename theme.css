@@ -13,7 +13,6 @@
   --blume-action-foreground: var(--color-raised);
   --blume-radius: 1rem;
 }
-h1 { text-wrap: balance; }
 
 /* Reading. Blume sets running text in its muted colour, which is right for the
    lead and the rails but makes long pages read as one grey field; ink-2 keeps
@@ -113,14 +112,6 @@ header[data-blume-header] [data-blume-nav-toggle] {
   order: 10;
 }
 
-/* Blume's Logo.astro shares a header group with the drawer toggle. */
-header[data-blume-header] > div:has(> [data-blume-nav-toggle]) > a {
-  font-size: var(--text-wordmark);
-  font-weight: var(--font-weight-wordmark);
-  letter-spacing: var(--tracking-wordmark);
-  color: var(--color-ink);
-}
-
 [data-blume-doc-grid] {
   max-width: var(--container-chrome);
 }
@@ -162,5 +153,35 @@ header[data-blume-header] > div:has(> [data-blume-nav-toggle]) > a {
     font-size: 0.75rem;
     font-weight: 700;
     color: var(--color-ink-3);
+  }
+}
+
+article.prose > h1 {
+  text-wrap: balance;
+  font-weight: 900;
+  letter-spacing: -0.05em;
+}
+
+header[data-blume-header] a[href$="#convert"] {
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+@media (width < 40rem) {
+  pre[data-blume-language="bash"] code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (width < 23rem) {
+  header[data-blume-header] {
+    padding-inline: 12px;
+  }
+}
+
+@media (width < 25rem) {
+  header[data-blume-header] a[href$="#convert"] svg {
+    display: none;
   }
 }

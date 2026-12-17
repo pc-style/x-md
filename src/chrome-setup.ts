@@ -43,9 +43,9 @@ export function setupTheme(root: HTMLElement) {
   const apply = (theme: 'light' | 'dark') => {
     document.documentElement.dataset.theme = theme
     document.documentElement.style.colorScheme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
+    document.querySelector('meta[name="theme-color"]:not([data-fixed])')?.setAttribute(
       'content',
-      theme === 'dark' ? '#080b09' : '#f7f6f2',
+      theme === 'dark' ? '#070f1c' : '#ffffff',
     )
     toggle.setAttribute('aria-label', `Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`)
   }

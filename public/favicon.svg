@@ -1,15 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <style>
-    .surface { fill: #f7f6f2; }
-    .outline { stroke: #1a1915; stroke-opacity: 0.12; }
-    .mark { stroke: #146c43; }
-    @media (prefers-color-scheme: dark) {
-      .surface { fill: #11120f; }
-      .outline { stroke: #ffffff; stroke-opacity: 0.12; }
-      .mark { stroke: #4fb27d; }
-    }
-  </style>
-  <rect class="surface" width="32" height="32" rx="7"/>
-  <rect class="outline" x="0.5" y="0.5" width="31" height="31" rx="6.5"/>
-  <path class="mark" d="M10.6 10.6 21.4 21.4M21.4 10.6 10.6 21.4" stroke-width="3.2" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -24 180 180">
+  <path fill="#087aff" d="M1 110 62 95 44 0 91 47 118 7 115 75 149 53 180 74 157 70 107 112 49 119 12 132 42 110Z"/>
+  <path fill="#0639c6" d="M77 91 118 7 115 76ZM12 132 70 91 106 97Z"/>
+  <path fill="#54baff" d="M44 0 70 104 119 74Z"/>
+  <path fill="#0054de" d="M44 0 71 104 89 96ZM49 119 107 112 149 53Z"/>
 </svg>

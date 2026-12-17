@@ -16,7 +16,7 @@ export type PageSlug = 'about' | 'contact' | 'privacy' | 'terms'
 interface PageShell {
   page: PageKind
   chrome: ChromeData
-  eyebrow: string
+  eyebrow?: string
   heading: string
   lede: string
   body: string
@@ -30,8 +30,8 @@ function pageShell({ page, chrome, eyebrow, heading, lede, body }: PageShell): s
 
   <main id="content" class="w-full max-w-full overflow-x-clip">
     <article class="mx-auto max-w-[860px] px-6 pt-16 pb-24 sm:px-8 sm:pt-24 md:pb-32">
-      <p class="eyebrow eyebrow-accent">${eyebrow}</p>
-      <h1 class="mt-5 text-[clamp(2.3rem,5vw,3.6rem)] leading-[1.05] font-black tracking-tight text-ink">${heading}</h1>
+      ${eyebrow ? `<p class="eyebrow eyebrow-accent mb-5">${eyebrow}</p>` : ''}
+      <h1 class="text-[clamp(2.3rem,5vw,3.6rem)] leading-[1.05] font-black tracking-tight text-ink">${heading}</h1>
       <p class="page-lede">${lede}</p>
       <div class="page-prose mt-12">
 ${body}
@@ -48,7 +48,6 @@ export function aboutHtml(chrome: ChromeData = {}): string {
   return pageShell({
     chrome,
     page: 'about',
-    eyebrow: 'About',
     heading: 'A read-only door into public X content.',
     lede: `x.md turns public X (formerly Twitter) posts, threads, profiles, search results, and
       follower lists into Markdown and JSON that software can read. It is free, open source,
