@@ -72,6 +72,22 @@ describe('history beyond the timeline', () => {
     expect(a.posts).toEqual([first])
     const b = await importWithHistory({ ...input, until: new Date(a.meta.next_until!) })
     expect(b.posts).toEqual([tied, other])
+    vi.mocked(browse).mockResolvedValueOnce(page([tied, other]))
+    await expect(importWithHistory({ ...input, maxPosts: 1, until: new Date(a.meta.next_until!) })).rejects.toMatchObject({ code: 'invalid_option', status: 400 })
+  })
+
+  test('dated legacy reads search above a disconnected slice even with multiple old roots', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.timelineFloor = undefined
+      result.posts.push(...[100, 101, 102, 103].map(n => post(FLOOR - n * HOUR)))
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200 })
+    const middle = post(FLOOR - 40 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([middle]))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(FLOOR - HOUR), searchCaller })
+    expect(result.posts[0]).toEqual(middle)
   })
 
   test('a repost below the timeline floor does not displace a newer indexed post', async () => {

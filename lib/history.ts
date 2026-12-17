@@ -354,16 +354,14 @@ export async function importWithHistory(input: HistoryInput): Promise<HistoryRes
   return result
 }
 
-// A date cursor cannot split a millisecond. Defer the whole group to the next
-// page, or flag a partial result if the group alone exceeds the requested cap.
-function pageSize(posts: FxTweet[], cap: number, warnings: NonNullable<ImportMeta['warnings']>) {
+// A date cursor cannot split a millisecond. Never issue a cursor that skips IDs.
+function pageSize(posts: FxTweet[], cap: number) {
   if (posts.length <= cap) return posts.length
   const next = postTime(posts[cap])
   let end = cap
   while (end && postTime(posts[end - 1]) === next) end--
   if (end) return end
-  warnings.push('page_missing')
-  return cap
+  throw new ConvertError(400, 'More than max_posts posts share one timestamp. Increase max_posts and retry this range.', 'invalid_option')
 }
 
 // Keep indexed search outside the writer lock. Its pages use the ordinary search
@@ -374,7 +372,7 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   const lower = input.since?.getTime() ?? 0
   // Older archives lack a page position. Overlap their last few originals so
   // an isolated conversation root cannot move the search back years.
-  const tail = meta.archive.timeline_floor ? [] : posts.filter(p => !isRepost(p)).slice(-3)
+  const tail = meta.archive.timeline_floor || input.until || input.since ? [] : posts.filter(p => !isRepost(p)).slice(-3)
   const floor = meta.archive.timeline_floor ? Date.parse(meta.archive.timeline_floor) : tail.length ? postTime(tail[0]) : Infinity
   const upper = Math.min(Date.parse(meta.until), floor - 1)
   if (upper <= lower) return
@@ -428,9 +426,7 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
     meta.warnings = ['page_missing']
   }
   const sorted = [...byId.values()].sort((a, b) => postTime(b) - postTime(a))
-  const warnings = meta.warnings ?? []
-  result.posts = sorted.slice(0, pageSize(sorted, cap, warnings))
-  if (warnings.length) meta.warnings = ['page_missing']
+  result.posts = sorted.slice(0, pageSize(sorted, cap))
   const originals = result.posts.filter(post => !isRepost(post))
   if (originals.length) {
     meta.newest = new Date(postTime(originals[0])).toISOString()
@@ -640,7 +636,7 @@ async function importHistory(input: HistoryInput, snapshot?: HistoryIndex): Prom
   const selected = vacated && read.length > maxPosts ? await readWanted(s, handle, since ?? 0, until, wanted, maxPosts + 1, unfiltered) : [...selection.values()].sort(storeOrder)
   let posts = selected.slice(0, maxPosts + 1).map((entry) => entry.post!)
   const truncated = posts.length > maxPosts || capped
-  if (truncated) posts = posts.slice(0, pageSize(posts, maxPosts, warnings))
+  if (truncated) posts = posts.slice(0, pageSize(posts, maxPosts))
   const originals = posts.filter((post) => !isRepost(post))
   const oldest = originals.length ? postTime(originals[originals.length - 1]) : undefined
   const continuation = Math.min(until - 1, Math.max(resumeAt, oldest ?? -Infinity, index.covered_since ? Date.parse(index.covered_since) : 0))
