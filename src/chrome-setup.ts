@@ -8,6 +8,7 @@ export function setupMobileMenu(root: HTMLElement) {
   const toggle = root.querySelector<HTMLButtonElement>('[data-menu-toggle]')
   const menu = root.querySelector<HTMLElement>('#mobile-menu')
   if (!toggle || !menu) return
+  toggle.hidden = false
 
   const close = () => {
     delete menu.dataset.open
@@ -29,6 +30,20 @@ export function setupMobileMenu(root: HTMLElement) {
   menu.addEventListener('click', (event) => {
     if ((event.target as HTMLElement).closest('a')) close()
   })
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.dataset.open !== undefined) {
+      close()
+      toggle.focus()
+    }
+  })
+  const dismissOutside = (event: Event) => {
+    if (menu.dataset.open === undefined) return
+    const target = event.target as Node
+    if (!menu.contains(target) && !toggle.contains(target)) close()
+  }
+  document.addEventListener('click', dismissOutside)
+  document.addEventListener('focusin', dismissOutside)
+  matchMedia('(min-width: 48rem)').addEventListener('change', close)
 }
 
 /** Blume's key: the docs and the landing pages share one stored theme. */

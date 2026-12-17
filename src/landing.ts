@@ -13,6 +13,7 @@ const EXAMPLE_ID = '2052809885763747935'
 const EXAMPLE_PATH = `/${EXAMPLE_HANDLE}/status/${EXAMPLE_ID}`
 
 const SKILL_CMD = 'bunx skills add pc-style/x-md -g -y'
+const API_CMD = `curl 'https://mdfromx.com/api/v1/posts?url=https://x.com${EXAMPLE_PATH}'`
 
 /**
  * The bird's flight: the points of one cubic Bézier path that ends at the tip
@@ -95,7 +96,7 @@ export const FAQ: { question: string; answer: string }[] = [
   {
     question: 'Do I need an X or Twitter API key to use x.md?',
     answer:
-      'No. The hosted service reads public X content through public upstream providers, so there is no X API key, no developer account, and no sign-in of any kind. Rate limits take the place of authentication.',
+      'No. You can read public posts without an API key, a developer account or a sign-in.',
   },
   {
     question: 'Does it return whole threads, or only a single post?',
@@ -110,7 +111,7 @@ export const FAQ: { question: string; answer: string }[] = [
   {
     question: 'Is there a rate limit?',
     answer:
-      'Yes. Live search is the scarce path: public callers get 5 uncached searches per minute per IP address, plus a further per-IP budget over a fifteen-minute window. Post and profile reads are cached for an hour by default, so repeat reads of the same URL usually never reach upstream.',
+      'Yes. Each IP address gets 5 uncached public searches per minute. Photos, Videos, Users and live fallbacks for Latest and Top also share a limit of 10 lookups per IP address every 15 minutes. If you hit a limit, check the Retry-After header before trying again.',
   },
   {
     question: 'Can x.md post, reply, follow, or like on my behalf?',
@@ -122,20 +123,15 @@ export const FAQ: { question: string; answer: string }[] = [
     answer:
       'Compact Markdown by default. Add ?full=true for dates and metrics, ?format=obsidian for YAML frontmatter, or ?format=json (or an Accept: application/json header) for structured JSON carrying both the rendered Markdown and the raw post data.',
   },
-  {
-    question: 'How do I point an agent at it?',
-    answer:
-      'Three ways: tell the agent in its prompt to swap x.com for mdfromx.com, install the browse-x skill, or call the documented HTTP API described at /docs, /openapi.json, and /mcp.',
-  },
 ]
 
 /**
- * Query parameters, the Accept header and site paths render as code chips. The
+ * Query parameters and headers render as code chips. The
  * visible text stays identical to `FAQ`, so the JSON-LD copy still matches it.
  */
 function faqAnswerHtml(answer: string): string {
   return answer.replace(
-    /\?[a-z]+=[a-z]+|Accept: application\/json|(?<=\s)\/(?:docs|openapi\.json|mcp)\b/g,
+    /\?[a-z]+=[a-z]+|Accept: application\/json|Retry-After/g,
     (token) => `<code class="code-chip">${token}</code>`,
   )
 }
@@ -185,13 +181,29 @@ export function landingHtml(chrome: ChromeData = {}): string {
         <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M10 7 13 4a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3M8 16l8-8"/>
         </svg>
-        <input id="x-url" data-convert-input type="url" name="url" required inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste an X link" aria-describedby="convert-note" />
-        <button type="submit">Get Markdown
+        <input id="x-url" data-convert-input type="url" name="url" required inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste an X link" aria-describedby="convert-note convert-error" />
+        <button type="button" class="convert-clear" aria-label="Clear link" hidden>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button type="submit"><span>Open Markdown</span>
           <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20"><path d="M2 10h16m-7-7 7 7-7 7" stroke="currentColor" stroke-width="2" fill="none"/></svg>
         </button>
       </form>
       <p id="convert-note" class="sr-only">Opens the converted post in a new tab.</p>
-      <a class="flight-example" href="#how"><span>See an example</span> <span aria-hidden="true">↓</span></a>
+      <div class="convert-tools">
+        <button type="button" data-sample="https://x.com${EXAMPLE_PATH}" hidden>Use sample link</button>
+        <a class="flight-example" href="#how"><span>See how it works</span> <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="convert-tools" data-options hidden>
+        <select aria-label="Output format" id="convert-format">
+          <option value="markdown">Markdown</option><option value="obsidian">Obsidian</option><option value="json">JSON</option>
+        </select>
+        <select aria-label="Post scope" id="convert-scope">
+          <option value="full">Full thread</option><option value="off">Single post</option>
+        </select>
+        <button type="button" data-copy hidden>Copy link</button>
+      </div>
+      <p id="convert-error" role="alert"></p>
     </section>
 
     <!-- The same public post, fetched from each host -->
@@ -235,7 +247,7 @@ Markdown has become the dominant file format used by agents to communicate with 
   </div>
 
   <div class="mc-wrap mc-keeps">
-    <h2 class="mc-h">Nothing important gets dropped.</h2>
+    <h2 class="mc-h">What the Markdown keeps.</h2>
     <div class="mc-rows">
       <article class="mc-row">
         <div>
@@ -329,8 +341,7 @@ Markdown has become the dominant file format used by agents to communicate with 
       <h2 class="mc-h2">Three ways to point an agent at it.</h2>
       <div>
         <div class="mc-way">
-          <h3>Say it in the prompt.</h3>
-          <p>One line is enough. Every agent that can fetch a URL now reads tweets.</p>
+          <h3 class="sr-only">Agent prompt</h3>
           <div class="mc-give">
             <blockquote class="mc-say">To read an X post,<br> swap x.com for <b>mdfromx.com</b>.</blockquote>
             <button type="button" class="mc-copybtn" data-copy="To read an X post, swap x.com for mdfromx.com." hidden>Copy</button>
@@ -338,7 +349,7 @@ Markdown has become the dominant file format used by agents to communicate with 
         </div>
         <div class="mc-way">
           <h3>Install the skill.</h3>
-          <p>One command teaches Amp, Claude Code, and friends the host swap permanently.</p>
+          <p>For Amp, Claude Code and other agents that support skills.</p>
           <div class="mc-give">
             <p class="mc-line"><i>$ </i>${SKILL_CMD}</p>
             <button type="button" class="mc-copybtn" data-skill data-copy="${SKILL_CMD}" hidden>Copy</button>
@@ -346,16 +357,17 @@ Markdown has become the dominant file format used by agents to communicate with 
         </div>
         <div class="mc-way">
           <h3>Call the API.</h3>
-          <p>The same Markdown, with JSON and raw variants. Every route, parameter, and limit is written down in the <a href="/docs">API documentation</a> and described again in <a href="/openapi.json">OpenAPI</a>.</p>
+          <p>See <a href="/docs/posts">post options</a> for JSON, thread controls and metadata.</p>
           <div class="mc-give">
-            <p class="mc-line">GET /api/v1/posts?url=…</p>
+            <p class="mc-line"><i>$ </i>${API_CMD}</p>
+            <button type="button" class="mc-copybtn" data-copy="${API_CMD}" hidden>Copy</button>
           </div>
         </div>
       </div>
     </div>
 
     <div id="resources" class="mc-block">
-      <h2 class="mc-h2">The documentation, and a machine-readable copy of it.</h2>
+      <h2 class="mc-h2">Docs and tools.</h2>
       <div class="mc-docs">
         <a href="/docs">API documentation <span>/docs</span></a>
         <a href="/docs/posts">Posts and threads <span>/docs/posts</span></a>

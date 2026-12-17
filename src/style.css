@@ -110,6 +110,7 @@
 
   .x-root a:focus-visible,
   .x-root button:focus-visible,
+  .x-root select:focus-visible,
   .x-root input:focus-visible,
   .x-root summary:focus-visible {
     outline: 2px solid var(--color-accent);
@@ -164,7 +165,7 @@
   }
 
   .menu-toggle {
-    @apply inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-2 md:hidden;
+    @apply inline-flex size-11 items-center justify-center rounded-full text-ink-2 md:hidden;
   }
 
   .menu-toggle:hover {
@@ -206,13 +207,24 @@
   }
 
   .mobile-menu {
-    @apply hidden flex-col gap-1 border-b border-line px-4 py-3 md:!hidden;
+    @apply absolute inset-x-0 top-full hidden max-h-[calc(100dvh-4rem)] flex-col gap-1 overflow-y-auto border-b border-line px-4 py-3 md:!hidden;
     background-color: color-mix(in srgb, var(--color-surface) 97%, transparent);
     backdrop-filter: blur(14px);
   }
 
   .mobile-menu[data-open] {
     @apply flex;
+  }
+
+  @media (width < 48rem) {
+    header:has(.mobile-menu[data-open])::after {
+      content: '';
+      position: absolute;
+      inset: 100% 0 auto;
+      height: calc(100dvh - 4rem);
+      background: color-mix(in srgb, var(--color-code) 42%, transparent);
+      z-index: -1;
+    }
   }
 
   .mobile-menu a {

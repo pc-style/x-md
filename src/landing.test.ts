@@ -49,7 +49,11 @@ test('the converter and the install command work without JavaScript or a mouse',
   expect(form).toContain('<input type="hidden" name="thread" value="full" />')
   expect(form).toMatch(/<input\s+id="x-url"[\s\S]*?name="url"/)
   const copies = [...html.matchAll(/data-copy="([^"]+)" hidden/g)].map(match => match[1])
-  expect(copies).toEqual(['To read an X post, swap x.com for mdfromx.com.', 'bunx skills add pc-style/x-md -g -y'])
+  expect(copies).toEqual([
+    'To read an X post, swap x.com for mdfromx.com.',
+    'bunx skills add pc-style/x-md -g -y',
+    "curl 'https://mdfromx.com/api/v1/posts?url=https://x.com/trq212/status/2052809885763747935'",
+  ])
   for (const copy of copies) expect(text(html)).toContain(copy)
   expect(html).toContain('id="agents"')
   expect(html).toMatch(/<details>\s*<summary>/)

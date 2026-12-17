@@ -283,7 +283,7 @@
                 "name": "Do I need an X or Twitter API key to use x.md?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. The hosted service reads public X content through public upstream providers, so there is no X API key, no developer account, and no sign-in of any kind. Rate limits take the place of authentication."
+                  "text": "No. You can read public posts without an API key, a developer account or a sign-in."
                 }
               },
               {
@@ -307,7 +307,7 @@
                 "name": "Is there a rate limit?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Live search is the scarce path: public callers get 5 uncached searches per minute per IP address, plus a further per-IP budget over a fifteen-minute window. Post and profile reads are cached for an hour by default, so repeat reads of the same URL usually never reach upstream."
+                  "text": "Yes. Each IP address gets 5 uncached public searches per minute. Photos, Videos, Users and live fallbacks for Latest and Top also share a limit of 10 lookups per IP address every 15 minutes. If you hit a limit, check the Retry-After header before trying again."
                 }
               },
               {
@@ -324,14 +324,6 @@
                 "acceptedAnswer": {
                   "@type": "Answer",
                   "text": "Compact Markdown by default. Add ?full=true for dates and metrics, ?format=obsidian for YAML frontmatter, or ?format=json (or an Accept: application/json header) for structured JSON carrying both the rendered Markdown and the raw post data."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "How do I point an agent at it?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Three ways: tell the agent in its prompt to swap x.com for mdfromx.com, install the browse-x skill, or call the documented HTTP API described at /docs, /openapi.json, and /mcp."
                 }
               }
             ]
