@@ -110,6 +110,12 @@ describe('browse', () => {
     await expect(browse({ ...input, include_posts: false })).resolves.toMatchObject({ profile: { protected: true }, posts: [] })
   })
 
+  test('a matching protected author resolves an ambiguous profile outage without serving posts', async () => {
+    vi.mocked(fetchFxProfile).mockRejectedValue(new ConvertError(503, 'outage', 'upstream_unavailable'))
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [{ ...post, author: { ...post.author, protected: true } }] })
+    await expect(browse({ resource: 'profile', handle: 'ada', nocache: true })).rejects.toMatchObject({ status: 404, code: 'not_found' })
+  })
+
   test('a public profile with a broken timeline still reports the outage', async () => {
     vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', protected: false })
     vi.mocked(fetchFxProfileStatuses).mockRejectedValue(new ConvertError(503, 'outage', 'upstream_unavailable'))

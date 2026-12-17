@@ -566,11 +566,11 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
           !(error instanceof ConvertError && ['upstream_unavailable', 'upstream_rate_limited', 'fxtwitter_network'].includes(error.code ?? ''))) throw error
       const timeline = await listLookup.catch(() => undefined)
       const author = timeline?.results.find(post => post.author?.screen_name?.toLowerCase() === handle.toLowerCase())?.author
-      if (!author || author.protected) throw error
+      if (!author) throw error
       return author
     })
     // Protected timelines can return either a provider 500 or old public posts.
-    if (profile.protected === true && includesPosts(input)) throw new FxAccountMissingError()
+    if (profile.protected && includesPosts(input)) throw new FxAccountMissingError()
     const list = await listLookup
     return { resource, profile, posts: list.results, handle, page, limit, nextCursor: list.cursor?.bottom, with_replies: withReplies, with_reposts: withReposts, source: 'fxtwitter' as const }
   }
