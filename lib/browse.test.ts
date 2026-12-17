@@ -100,6 +100,28 @@ describe('browse', () => {
     }
   })
 
+  test('protected metadata overrides both a failed timeline and stale public posts', async () => {
+    const input = { resource: 'profile', handle: 'ada', nocache: true }
+    vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', protected: true })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValue(new ConvertError(503, 'outage', 'upstream_unavailable'))
+    await expect(browse({ ...input, with_replies: true })).rejects.toMatchObject({ status: 404, code: 'not_found' })
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [post] })
+    await expect(browse(input)).rejects.toMatchObject({ status: 404, code: 'not_found' })
+    await expect(browse({ ...input, include_posts: false })).resolves.toMatchObject({ profile: { protected: true }, posts: [] })
+  })
+
+  test('a matching protected author resolves an ambiguous profile outage without serving posts', async () => {
+    vi.mocked(fetchFxProfile).mockRejectedValue(new ConvertError(503, 'outage', 'upstream_unavailable'))
+    vi.mocked(fetchFxProfileStatuses).mockResolvedValue({ results: [{ ...post, author: { ...post.author, protected: true } }] })
+    await expect(browse({ resource: 'profile', handle: 'ada', nocache: true })).rejects.toMatchObject({ status: 404, code: 'not_found' })
+  })
+
+  test('a public profile with a broken timeline still reports the outage', async () => {
+    vi.mocked(fetchFxProfile).mockResolvedValue({ screen_name: 'ada', protected: false })
+    vi.mocked(fetchFxProfileStatuses).mockRejectedValue(new ConvertError(503, 'outage', 'upstream_unavailable'))
+    await expect(browse({ resource: 'profile', handle: 'ada', nocache: true })).rejects.toMatchObject({ status: 503, code: 'upstream_unavailable' })
+  })
+
   test('a missing account is a 404 even when its timeline fails first', async () => {
     vi.mocked(fetchFxProfile).mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(new ConvertError(404, 'The X account is missing or unavailable.', 'not_found')), 20)))
     vi.mocked(fetchFxProfileStatuses).mockRejectedValue(new ConvertError(503, 'X profile timeline could not be resolved upstream. Retry shortly.', 'upstream_unavailable', 30))

@@ -7,7 +7,8 @@ vi.mock('./quotas.js', async (original) => {
   const actual = await original<typeof import('./quotas.js')>()
   return { ...actual, API_IP: { ...actual.API_IP, quota: 2 } }
 })
-vi.mock('./fxtwitter.js', () => ({
+vi.mock('./fxtwitter.js', async original => ({
+  ...await original<typeof import('./fxtwitter.js')>(),
   FX_BASES: ['https://api.fxtwitter.com'],
   fetchFxProfile: vi.fn(),
   fetchFxProfileStatuses: vi.fn(),
