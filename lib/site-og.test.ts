@@ -8,7 +8,7 @@ import { Socket } from 'node:net'
 import middleware from '../middleware'
 
 const renderOgImage = vi.hoisted(() => vi.fn(async () => new Uint8Array([137, 80, 78, 71, Math.floor(Math.random() * 256)])))
-vi.mock('../.cache/blume-og.mjs', () => ({ renderOgImage }))
+vi.mock('./og-renderer.js', () => ({ renderOgImage }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
   return { ...actual, readFile: vi.fn(actual.readFile) }
@@ -58,6 +58,17 @@ test('cache-busted OG requests render once, reuse fonts and logo, and HEAD skips
   expect(renderOgImage).toHaveBeenCalledTimes(2)
   const logoReads = vi.mocked(fs.readFile).mock.calls.filter(([file]) => String(file).endsWith('logo.svg'))
   expect(logoReads).toHaveLength(1)
+})
+
+test('docs cards use the page metadata and the incoming host instead of the homepage headline', async () => {
+  const pages = join(root, 'dist/api/docs/pages/docs')
+  await mkdir(pages, { recursive: true })
+  await writeFile(join(pages, 'posts.json'), JSON.stringify({ title: 'Posts and threads', description: 'Read via mdfromx.com' }))
+  const response = await request('GET', { path: '/og/docs/posts.png' })
+  expect(response.statusCode).toBe(200)
+  expect(renderOgImage).toHaveBeenLastCalledWith({
+    title: 'Posts and threads', description: 'Read via future.example', site: 'future.example/docs', logo: '<svg/>',
+  })
 })
 
 test('direct /api/site requests drop every parameter except path', () => {

@@ -1,43 +1,7 @@
 .flight {
-  --flight-blue: #0769f5;
-  --flight-ink: #0c2039;
-  --flight-muted: #415674;
-  --code-key: #8ecaff;
-  --color-code: #051020;
-  --color-code-ink: #ecf6ff;
-  --color-code-dim: #a1b4cc;
-  --color-surface: white;
-  --color-raised: #f7fbff;
-  --color-raised-2: #eaf3ff;
-  --color-ink: var(--flight-ink);
-  --color-ink-2: var(--flight-muted);
-  --color-ink-3: #536882;
-  --color-ink-4: #596e86;
-  --color-line: #dae7f5;
-  --color-accent: #035ed7;
-  --color-accent-deep: #004aa9;
-  --color-accent-soft: rgb(7 105 245 / 9%);
-}
-
-.flight {
   --clouds: url('./clouds.avif');
   background: var(--color-surface);
   color: var(--color-ink);
-}
-
-html[data-theme='dark'] .flight,
-.flight .night {
-  --color-surface: #070f1c;
-  --color-raised: #0d192a;
-  --color-raised-2: #172639;
-  --color-ink: #f1f7ff;
-  --color-ink-2: #c2d3e9;
-  --color-ink-3: #a0b3cc;
-  --color-ink-4: #92a7c2;
-  --color-line: #21334a;
-  --color-accent: #79bbff;
-  --color-accent-deep: #addaff;
-  --color-accent-soft: rgb(121 187 255 / 12%);
 }
 
 .flight-header,

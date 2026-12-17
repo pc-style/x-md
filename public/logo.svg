@@ -1,5 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-  <rect width="32" height="32" rx="7" fill="#f7f6f2"/>
-  <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" stroke="#1a1915" stroke-opacity="0.12"/>
-  <path d="M10.6 10.6 21.4 21.4M21.4 10.6 10.6 21.4" stroke="#146c43" stroke-width="3.2" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -24 180 180" width="512" height="512">
+<defs>
+  <linearGradient id="wing" x2=".45" y2="1">
+    <stop stop-color="#75cdff" />
+    <stop offset="1" stop-color="#0466fb" />
+  </linearGradient>
+  <linearGradient id="fold" x2="1" y2=".3">
+    <stop stop-color="#0639c6" />
+    <stop offset="1" stop-color="#008cff" />
+  </linearGradient>
+</defs>
+<g class="origami">
+  <g class="far-wing">
+    <path fill="url(#fold)" d="M77 91 118 7 114 83Z" />
+    <path fill="#002ea6" d="m115 64-39 35 35-16Z" />
+  </g>
+  <path fill="#0582ff" d="m1 110 100-21-31 19Z" />
+  <path fill="#0044cf" d="m12 132 49-38 43 3Z" />
+  <g class="near-wing">
+    <path fill="url(#wing)" d="M44 0 70 104 119 74Z" />
+    <path fill="#0054de" d="M44 0 71 104 89 96Z" />
+  </g>
+  <path fill="url(#fold)" d="m49 119 100-66-42 59Z" />
+  <path fill="#052993" d="m49 119 58-7 19-26Z" />
+  <path fill="#2386ff" d="m107 112 42-59 8 17Z" />
+  <path fill="#004bdf" d="m149 53 31 21-23-4Z" />
+</g>
 </svg>

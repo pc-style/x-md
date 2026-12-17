@@ -45,7 +45,7 @@ export function setupTheme(root: HTMLElement) {
     document.documentElement.style.colorScheme = theme
     document.querySelector('meta[name="theme-color"]')?.setAttribute(
       'content',
-      theme === 'dark' ? '#080b09' : '#f7f6f2',
+      theme === 'dark' ? '#070f1c' : '#ffffff',
     )
     toggle.setAttribute('aria-label', `Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`)
   }

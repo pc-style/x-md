@@ -2,29 +2,28 @@
   --font-sans: "Satoshi", "SF Pro Display", -apple-system, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 
-  --color-surface: #f7f6f2;
-  --color-raised: #ffffff;
-  --color-raised-2: #efede7;
-
-  --color-ink: #1a1915;
-  --color-ink-2: #45433c;
-  --color-ink-3: #6e6b62;
-  /* 4.5:1 or better on surface and raised: it sets 12px labels and the footer. */
-  --color-ink-4: #737067;
-
-  --color-line: #e5e2d9;
-  --color-hair: rgb(26 25 21 / 0.08);
-  --color-hair-strong: rgb(26 25 21 / 0.15);
-
-  --color-accent: #146c43;
-  --color-accent-deep: #0c4a2f;
-  --color-accent-soft: rgb(20 108 67 / 0.1);
-  --color-cyan: #0f6b5c;
+  --flight-blue: #0769f5;
+  --flight-ink: #0c2039;
+  --flight-muted: #415674;
+  --color-code-key: #8ecaff;
+  --color-code: #051020;
+  --color-code-ink: #ecf6ff;
+  --color-code-dim: #a1b4cc;
+  --color-surface: white;
+  --color-raised: #f7fbff;
+  --color-raised-2: #eaf3ff;
+  --color-ink: var(--flight-ink);
+  --color-ink-2: var(--flight-muted);
+  --color-ink-3: #536882;
+  --color-ink-4: #596e86;
+  --color-line: #dae7f5;
+  --color-accent: #035ed7;
+  --color-accent-deep: #004aa9;
+  --color-accent-soft: rgb(7 105 245 / 9%);
+  --color-hair: rgb(12 32 57 / 8%);
+  --color-hair-strong: rgb(12 32 57 / 15%);
+  --color-cyan: #006c96;
   --color-danger: #b3362c;
-
-  --color-code: #16150f;
-  --color-code-ink: #e9e7de;
-  --color-code-dim: #8d8a7e;
 
   /* Shared chrome: the landing header (src/style.css) and the docs header
      (theme.css) both use this box, height, and wordmark type, so the wordmark
@@ -33,35 +32,60 @@
   --spacing-chrome-inset: 1.5rem;
   --spacing-chrome-inset-wide: 2rem;
   --spacing-chrome-height: 4rem;
-  --text-wordmark: 17px;
+  --text-wordmark: 30px;
   --font-weight-wordmark: 900;
-  --tracking-wordmark: -0.025em;
+  --tracking-wordmark: -0.075em;
 }
 
 /* Night bands keep their dark backdrop in either theme. */
 html[data-theme="dark"],
 .night {
-  --color-surface: #080b09;
-  --color-raised: #0f1310;
-  --color-raised-2: #171c18;
-
-  --color-ink: #f1f0e9;
-  --color-ink-2: #c5c3ba;
-  --color-ink-3: #99978f;
-  /* 4.5:1 or better on surface, raised and raised-2: it sets 12px labels. */
-  --color-ink-4: #85837a;
-
-  --color-line: #232924;
-  --color-hair: rgb(255 255 255 / 0.08);
-  --color-hair-strong: rgb(255 255 255 / 0.15);
-
-  --color-accent: #4fb27d;
-  --color-accent-deep: #72c99a;
-  --color-accent-soft: rgb(79 178 125 / 0.14);
-  --color-cyan: #67bcae;
+  --color-surface: #070f1c;
+  --color-raised: #0d192a;
+  --color-raised-2: #172639;
+  --color-ink: #f1f7ff;
+  --color-ink-2: #c2d3e9;
+  --color-ink-3: #a0b3cc;
+  --color-ink-4: #92a7c2;
+  --color-line: #21334a;
+  --color-accent: #79bbff;
+  --color-accent-deep: #addaff;
+  --color-accent-soft: rgb(121 187 255 / 12%);
+  --color-hair: rgb(255 255 255 / 8%);
+  --color-hair-strong: rgb(255 255 255 / 15%);
+  --color-cyan: #82daff;
   --color-danger: #f07f72;
+}
 
-  --color-code: #040605;
-  --color-code-ink: #f0eee6;
-  --color-code-dim: #96938a;
+.brand-wordmark {
+  color: var(--color-ink);
+  font-size: var(--text-wordmark);
+  font-weight: var(--font-weight-wordmark);
+  letter-spacing: var(--tracking-wordmark);
+  white-space: nowrap;
+}
+
+.brand-wordmark > span {
+  color: var(--color-accent);
+}
+
+/* On the landing page the bird flies above the headline instead. */
+.site-header .brand-wordmark::before,
+header[data-blume-header] .brand-wordmark::before {
+  content: '';
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  background: url('/logo.svg') center / contain no-repeat;
+  vertical-align: middle;
+  margin: -0.16em 0.25em 0 0;
+}
+
+@media (width < 40rem) {
+  .brand-wordmark { font-size: 25px; }
+}
+
+.site-header::before,
+header[data-blume-header] {
+  background-image: radial-gradient(ellipse 40rem 12rem at 8% -70%, var(--color-accent-soft), transparent);
 }

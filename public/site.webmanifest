@@ -4,8 +4,8 @@
   "description": "Agent-friendly, read-only X browsing in Markdown and JSON",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f6f2",
-  "theme_color": "#f7f6f2",
+  "background_color": "#acd9ff",
+  "theme_color": "#acd9ff",
   "icons": [
     {
       "src": "/favicon.svg",
@@ -14,9 +14,9 @@
       "purpose": "any"
     },
     {
-      "src": "/logo.svg",
+      "src": "/maskable.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "maskable"
     }
   ]

@@ -3,7 +3,7 @@ import type { ConvertSuccess } from './converter.js'
 import type { FxMedia, FxMediaItem, FxPoll, FxTweet } from './fxtwitter.js'
 
 export const SITE_NAME = 'x.md'
-export const THEME_COLOR = '#146c43'
+export const THEME_COLOR = '#0769f5'
 
 /** Social preview crawlers that should receive Open Graph HTML. */
 export const EMBED_UA_REGEX =

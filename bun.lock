@@ -14,6 +14,7 @@
         "posthog-js": "^1.458.7",
         "posthog-node": "^6.9.0",
         "tailwindcss": "^4.3.5",
+        "takumi-js": "2.17.1",
         "zod": "^4.6.7",
       },
       "devDependencies": {

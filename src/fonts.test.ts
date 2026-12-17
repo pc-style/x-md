@@ -168,7 +168,7 @@ test('the docs load the same committed faces instead of a provider', () => {
   expect(config).not.toContain("provider: 'fontshare'")
   const declared = [...config.matchAll(/src: 'public\/fonts\/([^']+)'/g)].map(match => match[1]).sort()
   expect(declared).toEqual(
-    FACES.filter(face => face.weight !== 900).map(face => nameOf(face)).sort(),
+    FACES.map(nameOf).sort(),
   )
   for (const file of declared) expect(existsSync(resolve(ROOT, 'public', 'fonts', file))).toBe(true)
 })
