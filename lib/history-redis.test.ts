@@ -101,6 +101,21 @@ test('a warm Redis archive answers with the stored order, the walk laid over a b
   expect(reads[1]).toContain('"LIMIT",6,6')
 })
 
+test('a 3200-post read fits a store that limits the entire pipeline response', async () => {
+  const posts = Array.from({ length: 3200 }, (_, i) => post(NOW - i * 60_000))
+  vi.mocked(importProfilePosts).mockResolvedValueOnce({ posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 110, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } })
+  const input = { handle: 'ada', maxPosts: 3200 }
+  await importWithHistory(input)
+  const run = upstash.fetch.getMockImplementation()!
+  upstash.fetch.mockImplementation(async (url, init) => {
+    const response = await run(url, init)
+    return (await response.clone().text()).length > 200_000 ? new Response(null, { status: 413 }) : response
+  })
+  const result = await importWithHistory(input)
+  expect(result.posts.map(p => p.id)).toEqual(posts.map(p => p.id))
+  expect(result.meta.archive.served).toBe(3200)
+})
+
 test('every import restarts the archive expiry, including one the archive answers alone', async () => {
   const posts = Array.from({ length: 3 }, (_, i) => post(NOW - (i + 1) * 60_000))
   vi.mocked(importProfilePosts).mockImplementation(async () => ({ profile: { screen_name: 'ada' }, posts, meta: { handle: 'ada', count: posts.length, until: new Date(NOW).toISOString(), truncated: false, floor_reached: true, with_replies: true, with_reposts: true, only_replies: false, concurrency: 16, windows: 1, pages: 1, retried_pages: 0, duration_ms: 1, estimated_rate_per_hour: 60, source: 'fxtwitter' } }))

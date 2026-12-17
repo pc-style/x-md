@@ -83,9 +83,8 @@ export async function chargeImport(caller: QuotaCaller): Promise<{ charge: Extra
 }
 
 /**
- * Run a charged import to its end. A walk refused for want of an admission slot
- * (`import_busy`) gives its import back, and one that outlives the time budget
- * fails as a retryable partial failure.
+ * Give back only the import allowance on server failures before any output.
+ * A client disconnect, a client error or an already delivered post keeps it.
  */
 export async function runImport(
   options: ImportOptions,
@@ -96,11 +95,18 @@ export async function runImport(
   const timeout = AbortSignal.timeout(IMPORT_TIME_BUDGET_MS)
   const signal = run.signal ? AbortSignal.any([run.signal, timeout]) : timeout
   const owner = caller.key ? { kind: 'key' as const, id: caller.key.id } : { kind: 'ip' as const, id: caller.ip || 'unknown' }
+  let streamed = false
+  const { onPost } = run
   try {
-    return await importWithHistory({ ...options, owner, signal, onPost: run.onPost })
+    return await importWithHistory({
+      ...options, owner, signal,
+      onPost: onPost && ((post) => { onPost(post); streamed = true }),
+    })
   } catch (error) {
-    if (error instanceof ConvertError && error.code === 'import_busy') await charge.refund()
-    if (signal.aborted && (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError') throw new ConvertError(502, 'The import exceeded its time budget. Retry the same range.', 'partial_upstream_failure', 10)
+    const timedOut = timeout.aborted && signal.reason === timeout.reason
+    const serverFailure = timedOut || !(error instanceof ConvertError) || error.status >= 500
+    if (serverFailure && !streamed && !run.signal?.aborted) await charge.refund()
+    if (timedOut) throw new ConvertError(502, 'The import exceeded its time budget. Retry the same range.', 'partial_upstream_failure', 10)
     throw error
   }
 }

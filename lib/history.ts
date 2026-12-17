@@ -192,17 +192,21 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
     async range(handle, from, to, page) {
       const k = keys(handle)
       const [scored] = await run<string[]>([['ZRANGE', k.ids, to, from, 'BYSCORE', 'REV', ...(page ? ['LIMIT', page.offset, page.count] : []), 'WITHSCORES']])
-      const flat = scored.result ?? []
+      if (scored.error || !scored.result) throw new Error('Archive range lookup failed')
+      const flat = scored.result
       const entries: Entry[] = []
       for (let i = 0; i < flat.length; i += 2) entries.push({ id: flat[i], score: Number(flat[i + 1]) })
       if (!entries.length) return []
-      // One pipeline round-trip for every chunk of bodies.
-      const chunks: RedisCommand[] = []
-      for (let i = 0; i < entries.length; i += 500) chunks.push(['HMGET', k.posts, ...entries.slice(i, i + 500).map((entry) => entry.id)])
-      const replies = await run<(string | null)[]>(chunks, 15_000)
-      replies.forEach((reply, chunk) => (reply.result ?? []).forEach((raw, i) => {
-        if (raw) entries[chunk * 500 + i].post = JSON.parse(raw) as FxTweet
-      }))
+      // The REST response limit applies to the whole pipeline, not each
+      // HMGET. Decode one batch at a time instead of buffering the archive twice.
+      for (let offset = 0; offset < entries.length; offset += 500) {
+        const batch = entries.slice(offset, offset + 500)
+        const [reply] = await run<(string | null)[]>([['HMGET', k.posts, ...batch.map(entry => entry.id)]], 15_000)
+        if (reply.error || reply.result?.length !== batch.length) throw new Error('Archive body lookup failed')
+        reply.result.forEach((raw, i) => {
+          if (raw) batch[i].post = JSON.parse(raw) as FxTweet
+        })
+      }
       return entries
     },
     async stats(handle) {
@@ -307,10 +311,18 @@ async function settleAll(tasks: Array<Promise<unknown> | undefined>): Promise<vo
 async function readWanted(s: Store, handle: string, from: number, to: number, wanted: (post: FxTweet) => boolean, need: number, unfiltered: boolean): Promise<Entry[]> {
   const out: Entry[] = []
   const count = unfiltered ? need : Math.max(need * 2, READ_CHUNK)
+  let missing = false
   for (let offset = 0; ; offset += count) {
     const page = await s.range(handle, from, to, { offset, count })
-    for (const entry of page) if (entry.post && wanted(entry.post)) out.push(entry)
-    if (out.length >= need || page.length < count) return out.slice(0, need)
+    for (const entry of page) {
+      if (!entry.post) missing = true
+      else if (wanted(entry.post)) out.push(entry)
+    }
+    if (out.length >= need) return out.slice(0, need)
+    if (page.length < count) {
+      if (missing) throw new Error('Archive is missing post bodies')
+      return out
+    }
   }
 }
 
@@ -361,6 +373,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   const walks: Array<Pick<ImportMeta, 'windows' | 'pages' | 'retried_pages' | 'estimated_rate_per_hour' | 'concurrency'>> = []
   const fresh: FxTweet[] = []
   const warnings: NonNullable<ImportMeta['warnings']> = []
+  let resumeAt = -Infinity
   const covered: Coverage[] = []
   const walk = async (kind: HistoryMeta['archive']['walked'][number], from: number | undefined, to: number, maxPosts: number) => {
     walked.push(kind)
@@ -371,7 +384,10 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
     })
     fresh.push(...result.posts)
     capped ||= result.meta.truncated
-    if (result.meta.warnings) warnings.push(...result.meta.warnings)
+    if (result.meta.warnings?.length) {
+      warnings.push(...result.meta.warnings)
+      resumeAt = Math.max(resumeAt, Date.parse(result.meta.next_until ?? result.meta.until))
+    }
     profile ??= result.profile
     walks.push(result.meta)
     // A capped walk did not reach `from`; what it covered ends at its oldest post.
@@ -407,13 +423,20 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
     // Archived posts below the covered range can sit under an unwalked gap, so
     // only posts inside it show the cap is already filled with the newest posts.
     const proven = [...emitted.values()].filter((at) => coveredSince === undefined || at >= coveredSince).length
-    if (needOlder && proven < maxPosts) {
+    if (needOlder && proven < maxPosts && !warnings.length) {
       // The walk keeps its newest posts, and archived ones above `until` only
       // re-walk the edge: leave room for them, or a small cap never gets past it.
       // The overlap stays inside known coverage, where the archive holds every post.
       const top = coveredSince === undefined ? until : Math.min(coveredSince + EDGE_OVERLAP_MS, coveredUntil ?? Infinity)
       const above = top > until ? (await s.range(handle, until + 1, top, { offset: 0, count: 5000 })).length : 0
-      await walk('backfill', since, top, Math.min(5000, maxPosts + above))
+      try {
+        await walk('backfill', since, top, Math.min(5000, maxPosts + above))
+      } catch (error) {
+        if (!proven || !(error instanceof ConvertError) || error.status < 500 || error.code === 'import_busy') throw error
+        capped = true
+        warnings.push('page_missing')
+        resumeAt = coveredSince ?? top
+      }
     } else if (needOlder) {
       // The archive alone filled the cap, so the older part of the range was
       // never walked: the caller has to know there is more than it got.
@@ -447,7 +470,10 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   let posts = selected.slice(0, maxPosts + 1).map((entry) => entry.post!)
   const truncated = posts.length > maxPosts || capped
   if (truncated) posts = posts.slice(0, maxPosts)
+  if (warnings.length && !posts.length) throw new ConvertError(502, 'No matching posts were recovered. Retry the same range.', 'partial_upstream_failure', 10)
   const originals = posts.filter((post) => !isRepost(post))
+  const oldest = originals.length ? postTime(originals[originals.length - 1]) : undefined
+  const continuation = Math.min(until - 1, Math.max(resumeAt, oldest ?? -Infinity, index.covered_since ? Date.parse(index.covered_since) : 0))
   const freshIds = new Set(fresh.map((post) => post.id))
   const sum = (key: 'windows' | 'pages' | 'retried_pages') => walks.reduce((a, w) => a + (w[key] ?? 0), 0)
   const meta: HistoryMeta = {
@@ -455,13 +481,13 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
     count: posts.length,
     since: since === undefined ? undefined : new Date(since).toISOString(),
     until: new Date(until).toISOString(),
-    oldest: originals.length ? new Date(postTime(originals[originals.length - 1])).toISOString() : undefined,
+    oldest: oldest === undefined ? undefined : new Date(oldest).toISOString(),
     newest: originals.length ? new Date(postTime(originals[0])).toISOString() : undefined,
     truncated,
     floor_reached: warnings.length ? false : index.floor_reached,
     covered_since: index.covered_since,
     // `until` is inclusive, so a continuation must sit strictly below it to make progress.
-    next_until: truncated && originals.length ? new Date(Math.min(until - 1, Math.max(postTime(originals[originals.length - 1]), index.covered_since ? Date.parse(index.covered_since) : 0))).toISOString() : undefined,
+    next_until: truncated && (oldest !== undefined || warnings.length) && continuation > (since ?? 0) ? new Date(continuation).toISOString() : undefined,
     warnings: warnings.length ? [...new Set(warnings)] : undefined,
     with_replies: withReplies,
     with_reposts: withReposts,

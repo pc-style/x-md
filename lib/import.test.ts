@@ -290,6 +290,49 @@ describe('importProfilePosts', () => {
     expect(upstream.calls()).toBeLessThan(20)
   })
 
+  test('a network failure gets one unhedged retry of the same page, even at the range top', async () => {
+    const upstream = fakeUpstream(timeline('ada', 100, 1))
+    const network = new ConvertError(502, 'Network failure', 'fxtwitter_network')
+    const fetch = vi.mocked(fetchFxProfileStatuses).mockRejectedValueOnce(network).mockImplementation(upstream.mock)
+    const input = { handle: 'ada', until: new Date(NOW), maxPosts: 10 }
+    const result = await importProfilePosts(input)
+    expect(result.posts).toHaveLength(10)
+    expect(fetch.mock.calls[1][1]).toBe(fetch.mock.calls[0][1])
+    expect(fetch.mock.calls[1][3]).toMatchObject({ hedge: 1, retries: fetch.mock.calls[0][3]?.retries })
+    expect(result.meta.retried_pages).toBe(1)
+    fetch.mockClear().mockRejectedValue(network)
+    await expect(importProfilePosts(input)).rejects.toBe(network)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  test.each(['network', 'deadline'])('a mid-walk %s returns a resumable partial page without losing older windows', async kind => {
+    const entries = timeline('ada', 180, 1)
+    const upstream = fakeUpstream(entries)
+    const controller = new AbortController()
+    const input = { handle: 'ada', since: new Date(NOW - 150 * HOUR), until: new Date(NOW), concurrency: 3 }
+    const fetch = vi.mocked(fetchFxProfileStatuses).mockImplementation(async (handle, cursor) => {
+      const below = decodeTimelineCursor(cursor!)!.sortIndex
+      if (below === entries[29].sort) {
+        if (kind === 'deadline') {
+          controller.abort(new DOMException('Deadline', 'TimeoutError'))
+          throw controller.signal.reason
+        }
+        throw new ConvertError(502, 'Network failure', 'fxtwitter_network')
+      }
+      return upstream.mock(handle, cursor)
+    })
+    const partial = await importProfilePosts({ ...input, signal: controller.signal })
+    expect(partial.meta).toMatchObject({ truncated: true, floor_reached: false, warnings: ['page_missing'] })
+    expect(partial.posts.length).toBeGreaterThan(0)
+    const resume = new Date(partial.meta.next_until!)
+    expect(resume.getTime()).toBeGreaterThanOrEqual(NOW - 29 * HOUR)
+    expect(resume.getTime()).toBeLessThan(NOW)
+    fetch.mockImplementation(upstream.mock)
+    const rest = await importProfilePosts({ ...input, until: resume })
+    const ids = new Set([...partial.posts, ...rest.posts].map(p => p.id))
+    for (const { post } of own('ada', entries.slice(0, 151))) if (!post.reposted_by) expect(ids.has(post.id)).toBe(true)
+  })
+
   test('one failing chain stops the others', async () => {
     const entries = timeline('ada', 900, 1)
     const upstream = fakeUpstream(entries)

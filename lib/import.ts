@@ -315,8 +315,20 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
     if (seen.size <= maxPosts) input.onPost?.(post)
   }
 
+  // Rescue one network failure per walk, not per parallel chain. Keep the
+  // normal short-page checks: a transient empty reply cannot prove the floor.
+  let retriedNetwork = false
   const fetchPage = async (cursor: string, copies: number) => {
-    const page = await fetchFxProfileStatuses(handle, cursor, 100, { ...timeline, hedge: copies })
+    let page
+    try {
+      page = await fetchFxProfileStatuses(handle, cursor, 100, { ...timeline, hedge: copies })
+    } catch (error) {
+      if (retriedNetwork || timeline.signal?.aborted || !(error instanceof ConvertError && error.code === 'fxtwitter_network')) throw error
+      retriedNetwork = true
+      stats.pages += 1
+      stats.retried += 1
+      page = await fetchFxProfileStatuses(handle, cursor, 100, { ...timeline, hedge: 1 })
+    }
     stats.pages += page.attempts ?? 1
     stats.retried += (page.attempts ?? 1) - 1
     return page
@@ -361,10 +373,15 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
   let sinceReached = false
   let floorReached = false
   let pageMissing = false
+  let coveredTo = -Infinity
+  // Older parallel chains may finish below a gap. Resume at the newest
+  // unfinished page, not at the oldest post one of those chains returned.
+  const missing = (window: Window) => {
+    pageMissing = true
+    coveredTo = Math.max(coveredTo, Math.min(window.start, snowflakeTime(window.head)))
+  }
   /** Discovery stopped because `maxPosts` was already collected: older history probably exists. */
   let cappedOut = false
-  /** Where the walk had got to when it stopped with chains still out (see `settle`). */
-  let coveredTo = -Infinity
   // Nothing predates the account, and no account has more windows than this;
   // both bound a `since`-less walk even if upstream never answers empty. Until
   // the profile arrives only `since` is known; a window claimed past the join
@@ -450,14 +467,14 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
     for (let pages = 0; ; pages += 1) {
       let page: Awaited<ReturnType<typeof fetchPage>>
       try {
-        if (cursors.has(cursor)) { pageMissing = true; break }
+        if (cursors.has(cursor)) { missing(window); break }
         cursors.add(cursor)
         page = window.index === 0 && window.start === until && pages === 0 ? first : await fetchPage(cursor, copies(window))
       } catch (error) {
         // The walk ended without this page; see `settle`.
         if (closed) return
         if (!(error instanceof ConvertError && error.code === 'partial_upstream_failure')) throw error
-        pageMissing = true
+        missing(window)
         // A forged seek can continue below the last known timeline position.
         // If the miss recurs, other windows can still finish this partial walk.
         if (pages > 0 && !resumedAfterMiss && window.oldestSeen < window.start) {
@@ -502,7 +519,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
         // but only when this one moved: a window that yielded no own original post
         // would otherwise be re-queued unchanged forever.
         if (window.oldestSeen < window.start && window.oldestSeen > window.end) extra.push({ start: window.oldestSeen, end: window.end, index: window.index, head: snowflakeAt(window.oldestSeen + 1), oldestSeen: window.oldestSeen })
-        else pageMissing = true
+        else missing(window)
         break
       }
       cursor = page.cursor.bottom
@@ -536,6 +553,16 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
       running.add(window)
       try {
         await walk(window)
+      } catch (error) {
+        const recoverable = input.signal?.aborted
+          ? input.signal.reason?.name === 'TimeoutError'
+          : error instanceof ConvertError && error.status >= 500
+        if (failure || !seen.size || !recoverable) throw error
+        // A transport failure or deadline affects the whole pool. Stop now,
+        // keeping every outstanding window on the retry side of the cursor.
+        for (const pending of [...running, ...extra]) missing(pending)
+        closed = true
+        stopWalk.abort(UPSTREAM_CANCELLED)
       } finally {
         running.delete(window)
       }
@@ -552,6 +579,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
   }
   await profileTask
   if (failure) throw failure.error
+  if (pageMissing && !seen.size) throw new ConvertError(502, 'No posts could be recovered from the incomplete timeline.', 'partial_upstream_failure', 10)
 
   // Newest first. Reposts sort by the original post's id, which is all upstream gives.
   let posts = [...seen.values()].sort((a, b) => (BigInt(b.id ?? 0) > BigInt(a.id ?? 0) ? 1 : -1))
@@ -574,7 +602,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
       truncated,
       covered_since: iso(Math.max(lowerBound(), nextStart, coveredTo)),
       // `until` is inclusive, so a continuation must sit strictly below it to make progress.
-      next_until: truncated ? iso(Math.min(until - 1, Math.max(lowerBound(), nextStart, coveredTo, originals.length ? postTime(originals[originals.length - 1]) : until))) : undefined,
+      next_until: truncated ? iso(Math.min(until - 1, Math.max(lowerBound(), nextStart, coveredTo, originals.length ? postTime(originals[originals.length - 1]) : -Infinity))) : undefined,
       floor_reached: (floorReached || (sinceReached && (since === undefined || since < joined()))) && !pageMissing && !budgetReached && coveredTo === -Infinity,
       warnings: pageMissing || budgetReached ? ['page_missing'] : undefined,
       with_replies: withReplies,

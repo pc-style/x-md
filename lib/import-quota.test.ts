@@ -155,6 +155,50 @@ describe('anonymous bulk imports: 3 per hour and 5 per day per address', () => {
     expect((await http(ip)).res.statusCode).toBe(200)
   })
 
+  test('a server fault restores both import counters but not the ordinary request', async () => {
+    const ip = '198.51.100.9'
+    await http(ip)
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {})
+    vi.mocked(importWithHistory).mockRejectedValueOnce(new Error('archive unavailable'))
+    const failed = await http(ip)
+    expect(failed.res.statusCode).toBe(500)
+    expect(failed.res.getHeader('RateLimit')).toContain('"import-ip";r=2;')
+    expect(failed.res.getHeader('RateLimit')).toContain('"import-ip-day";r=4;')
+    expect(await count(`api:ip:${ip}`, 60)).toBe(2)
+    vi.mocked(importWithHistory).mockRejectedValueOnce(new ConvertError(404, 'Missing', 'not_found'))
+    expect((await http(ip)).res.statusCode).toBe(404)
+    expect(await count(`import:ip:${ip}`, 3600)).toBe(2)
+  })
+
+  test('the walk deadline returns a retryable failure and restores the import', async () => {
+    const ip = '198.51.100.10'
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+    vi.mocked(importWithHistory).mockImplementationOnce(async ({ signal }) => {
+      deadline.abort(new DOMException('Exceeded deadline', 'TimeoutError'))
+      throw signal!.reason
+    })
+    try {
+      const failed = await http(ip)
+      expect(failed.json).toMatchObject({ status: 502, code: 'partial_upstream_failure' })
+      expect(failed.res.getHeader('RateLimit')).toContain('"import-ip";r=3;')
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  test('MCP gives back a failed keyed import and reports the restored allowance', async () => {
+    const ip = '198.51.100.11'
+    const { secret } = await createApiKey('import-refund', 100, 1)
+    const headers = { authorization: `Bearer ${secret}` }
+    vi.mocked(importWithHistory).mockRejectedValueOnce(new ConvertError(502, 'Failed', 'partial_upstream_failure'))
+    const failed = await mcp(ip, { handle: 'NASA' }, { headers })
+    expect(failed.json.result.isError).toBe(true)
+    expect(failed.res.getHeader('RateLimit')).toContain('"import-key";r=1;')
+    expect((await http(ip, {}, headers)).res.statusCode).toBe(200)
+    expect((await http(ip, {}, headers)).res.statusCode).toBe(429)
+  })
+
   test('concurrent requests cannot overspend a window', async () => {
     const ip = '198.51.100.4'
     const results = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? http(ip) : mcp(ip, { handle: 'NASA' }, { id: i }))))
