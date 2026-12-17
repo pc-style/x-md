@@ -22,11 +22,13 @@
  * Engagement counts in archived posts are as of the walk that stored them.
  * `refresh: true` re-walks the requested range and overwrites.
  */
+import { waitUntil } from '@vercel/functions'
 import { withHistoryLock } from './import-admission.js'
 import { ConvertError } from './errors.js'
 import { redisConfig, redisPipeline, type RedisCommand } from './redis.js'
 import { importProfilePosts, isRepost, isReply, ownPost, postTime, type ImportInput, type ImportMeta, type ImportResult } from './import.js'
 import type { FxAuthor, FxTweet } from './fxtwitter.js'
+import type { SearchCaller } from './xsearch.js'
 
 export interface HistoryIndex {
   handle: string
@@ -46,6 +48,8 @@ export interface HistoryIndex {
 }
 
 export interface HistoryMeta extends ImportMeta {
+  /** Search results are cached separately and never prove timeline coverage. */
+  historical_search?: { pages: number; added: number }
   archive: HistoryIndex & {
     /** Posts in this response that came from the archive rather than a fresh walk. */
     served: number
@@ -66,6 +70,7 @@ const EDGE_OVERLAP_MS = 6 * 3_600_000
 const COVERAGE_VERSION = 3
 /** A top-up is skipped when the archive was refreshed this recently. */
 const FRESH_MS = 60_000
+const MAX_STALE_MS = 3_600_000
 /** Posts per Redis pipeline call, under Upstash's request size limit. */
 const WRITE_CHUNK = 150
 /** Write chunks in flight at once. */
@@ -87,7 +92,7 @@ const storeOrder = (a: Entry, b: Entry) => b.score - a.score || (a.id < b.id ? 1
 
 interface Store {
   /** `renew` restarts the archive's idle expiry, for a read made by an import. */
-  readIndex(handle: string, renew?: boolean): Promise<HistoryIndex | undefined>
+  readIndex(handle: string, renew?: 'reader' | 'writer'): Promise<HistoryIndex | undefined>
   writeIndex(index: HistoryIndex): Promise<void>
   /** Scores each post by postTime; resolves with the number of posts archived for the handle afterwards. */
   put(handle: string, posts: FxTweet[]): Promise<number>
@@ -144,7 +149,7 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
       // vouches for nothing: drop what is left (the caller holds the handle's
       // lock), so the import walks again into an empty archive.
       if (renew && Number(map.count ?? 0) > 0 && (ids.result === 0 || posts.result === 0)) {
-        await run([['DEL', k.index, k.ids, k.posts]])
+        if (renew === 'writer') await run([['DEL', k.index, k.ids, k.posts]])
         return undefined
       }
       return { handle: map.handle ?? handle, count: Number(map.count ?? 0), oldest: map.oldest || undefined, newest: map.newest || undefined, updated_at: map.updated_at ?? new Date(0).toISOString(), floor_reached: map.floor_reached === '1', covered_since: map.covered_since || undefined, covered_until: map.covered_until || undefined, incomplete: map.incomplete === '1', coverage_version: Number(map.coverage_version ?? 0) }
@@ -250,6 +255,7 @@ export async function readHistoryIndex(handle: string): Promise<HistoryIndex | u
 // ---------------------------------------------------------------------------
 
 export interface HistoryInput extends Omit<ImportInput, 'withReplies' | 'withReposts' | 'onlyReplies'> {
+  searchCaller?: SearchCaller
   withReplies?: boolean
   withReposts?: boolean
   onlyReplies?: boolean
@@ -334,14 +340,124 @@ async function readWanted(s: Store, handle: string, from: number, to: number, wa
 }
 
 export async function importWithHistory(input: HistoryInput): Promise<HistoryResult> {
+  const result = await readTimeline(input)
+  const { meta } = result
+  if (input.searchCaller && !meta.truncated && !meta.warnings?.length && (meta.floor_reached || (input.until && !meta.count))) {
+    await extendHistory(result, input, input.searchCaller)
+  }
+  for (const post of result.posts) input.onPost?.(post)
+  return result
+}
+
+// Keep indexed search outside the writer lock. Its pages use the ordinary search
+// cache and caller quotas; incomplete search coverage must never extend the index.
+async function extendHistory(result: HistoryResult, input: HistoryInput, caller: SearchCaller) {
+  const { meta, posts } = result
+  const start = Date.now()
+  const lower = input.since?.getTime() ?? 0
+  const upper = Math.min(Date.parse(meta.until), meta.archive.oldest ? Date.parse(meta.archive.oldest) - 1 : Infinity)
+  if (upper <= lower) return
+  const cap = input.maxPosts ?? 500
+  const byId = new Map(posts.map(post => [post.id, post]))
+  const timelineIds = new Set(byId.keys())
+  const { browse } = await import('./browse.js')
+  // Search bounds are whole seconds and exclusive at the top. Filter the
+  // extra fraction locally so two posts in the same second can span calls.
+  const until = new Date((Math.floor(upper / 1000) + 1) * 1000).toISOString()
+  let cursor: string | undefined
+  let boundary = upper
+  let pages = 0
+  let more = true
+  try {
+    while (pages < 3 && byId.size < cap && more) {
+      input.signal?.throwIfAborted()
+      const page = await browse({
+        resource: 'search', q: `from:${input.handle}`, feed: 'latest', format: 'json', require_live: true,
+        limit: 20, since: meta.since, until, cursor, caller, nocache: input.refresh,
+      })
+      pages++
+      const before = boundary
+      for (const post of page.posts ?? []) {
+        const time = postTime(post)
+        if (!post.id || !ownPost(post, input.handle) || time < lower || time > upper || !time) continue
+        boundary = Math.min(boundary, time - 1)
+        if (matchesFilters(post, input) && !byId.has(post.id)) byId.set(post.id, post)
+      }
+      if (page.warnings?.length || (page.nextCursor && (cursor === page.nextCursor || before === boundary))) {
+        meta.warnings = ['page_missing']
+        break
+      }
+      cursor = page.nextCursor
+      more = !!cursor
+    }
+  } catch (error) {
+    const timedOut = input.signal?.aborted && input.signal.reason === error && input.signal.reason?.name === 'TimeoutError'
+    if (!byId.size || !(timedOut || (error instanceof ConvertError && (error.status >= 500 || error.status === 429)))) throw error
+    meta.warnings = ['page_missing']
+  }
+  const sorted = [...byId.values()].sort((a, b) => postTime(b) - postTime(a))
+  result.posts = sorted.slice(0, cap)
+  const originals = result.posts.filter(post => !isRepost(post))
+  if (originals.length) {
+    meta.newest = new Date(postTime(originals[0])).toISOString()
+    meta.oldest = new Date(postTime(originals[originals.length - 1])).toISOString()
+  }
+  if (sorted.length > cap) boundary = postTime(result.posts[cap - 1]) - 1
+  meta.truncated = more || sorted.length > cap
+  if (meta.truncated && boundary > lower && boundary < Date.parse(meta.until)) meta.next_until = new Date(boundary).toISOString()
+  meta.count = result.posts.length
+  meta.historical_search = { pages, added: result.posts.filter(p => !timelineIds.has(p.id)).length }
+  meta.duration_ms += Date.now() - start
+}
+
+function matchesFilters(post: FxTweet, input: HistoryInput) {
+  if (isRepost(post)) return input.withReposts !== false && !input.onlyReplies
+  if (input.onlyReplies) return isReply(post)
+  return input.withReplies !== false || !isReply(post)
+}
+
+async function readTimeline(input: HistoryInput): Promise<HistoryResult> {
+  if (!input.refresh) {
+    const index = await store().readIndex(input.handle, 'reader')
+    if (index?.covered_until && !index.incomplete && index.coverage_version === COVERAGE_VERSION) {
+      const end = Date.parse(index.covered_until)
+      const until = input.until?.getTime() ?? Date.now()
+      // Explicit ranges are exact. Only an open-ended request can accept an older snapshot.
+      const recent = !input.until && until - end <= MAX_STALE_MS && (input.since?.getTime() ?? 0) < end
+      if (until <= end || recent) {
+        const result = await importHistory(input, index)
+        if (result.meta.archive.walked.length === 0 && until - end >= FRESH_MS) {
+          waitUntil(refreshLatest(input, end, until).catch(error => {
+            if (!(error instanceof ConvertError && error.code === 'import_busy')) console.warn('Archive top-up failed', error)
+          }))
+        }
+        return result
+      }
+    }
+  }
   return withHistoryLock(input.handle, () => importHistory(input))
 }
 
-async function importHistory(input: HistoryInput): Promise<HistoryResult> {
+async function refreshLatest(input: HistoryInput, end: number, until: number) {
+  const { handle, owner, concurrency } = input
+  await withHistoryLock(handle, async () => {
+    const s = store()
+    const previous = await s.readIndex(handle, 'writer')
+    if (!previous?.covered_until || previous.incomplete || previous.coverage_version !== COVERAGE_VERSION || Date.parse(previous.covered_until) !== end) return
+    const since = end - EDGE_OVERLAP_MS
+    // Workers give background work 30 seconds after the response. Leave time to persist and unlock.
+    const { posts, meta } = await importProfilePosts({ handle, owner, concurrency, since: new Date(since), until: new Date(until), withReplies: true, withReposts: true, maxPosts: 5000, signal: AbortSignal.timeout(20_000) })
+    if (meta.truncated || meta.warnings?.length) return
+    const count = posts.length ? await s.put(handle, posts) : previous.count
+    await record(s, handle, posts, count, [{ since, until, floor: meta.floor_reached }], false, previous)
+  })
+}
+
+async function importHistory(input: HistoryInput, snapshot?: HistoryIndex): Promise<HistoryResult> {
   const s = store()
   const startedAt = Date.now()
   const handle = input.handle
-  const until = input.until?.getTime() ?? Date.now()
+  const until = input.until?.getTime() ?? (snapshot?.covered_until ? Date.parse(snapshot.covered_until) : Date.now())
   const since = input.since?.getTime()
   if (since !== undefined && since >= until) throw new ConvertError(400, '`since` must be earlier than `until`.', 'invalid_option')
   const maxPosts = input.maxPosts ?? 500
@@ -349,13 +465,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   const withReplies = input.withReplies ?? true
   const withReposts = input.withReposts ?? true
   const onlyReplies = input.onlyReplies ?? false
-  const wanted = (post: FxTweet): boolean => {
-    if (!ownPost(post, handle)) return false
-    if (isRepost(post)) return withReposts && !onlyReplies
-    if (onlyReplies) return isReply(post)
-    if (!withReplies && isReply(post)) return false
-    return true
-  }
+  const wanted = (post: FxTweet) => ownPost(post, handle) && matchesFilters(post, input)
 
   const emitted = new Map<string, number>()
   const emit = (post: FxTweet) => {
@@ -365,7 +475,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   }
 
   // The lock holds every other writer off this handle, so this read stays current for `record`.
-  const previous = await s.readIndex(handle, true)
+  const previous = snapshot ?? await s.readIndex(handle, 'writer')
   // Scores before version 3 held whole seconds, which every `until` inside the
   // second still matches. Re-score the stored bodies in place, so no archived
   // post goes missing; the version mismatch re-walks coverage separately.
@@ -411,7 +521,17 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   const missing = new Set<string>()
   const archived = readWanted(s, handle, since ?? 0, until, wanted, maxPosts + 1, unfiltered, missing)
 
-  if (!index || index.incomplete || index.coverage_version !== COVERAGE_VERSION) {
+  if (snapshot) {
+    const entries = await archived
+    const start = snapshot.covered_since ? Date.parse(snapshot.covered_since) : Infinity
+    if (!snapshot.floor_reached && (since ?? 0) < start) {
+      // A capped archive can still prove the whole first page, but not a gap below it.
+      if (!entries[maxPosts - 1] || entries[maxPosts - 1].score < start) {
+        return withHistoryLock(handle, () => importHistory(input))
+      }
+      capped = true
+    }
+  } else if (!index || index.incomplete || index.coverage_version !== COVERAGE_VERSION) {
     await settleAll([walk('refresh', since, until, maxPosts), archived])
   } else {
     const coveredUntil = index.covered_until ? Date.parse(index.covered_until) : (index.newest ? Date.parse(index.newest) : undefined)
@@ -419,7 +539,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
     const refreshedAt = Date.parse(index.updated_at)
     // Skip the top-up when the archive was refreshed moments ago and the request
     // reaches no further than moments past that refresh.
-    const freshEnough = Date.now() - refreshedAt < FRESH_MS && until - refreshedAt < FRESH_MS
+    const freshEnough = !input.until && Date.now() - refreshedAt < FRESH_MS && until - refreshedAt < FRESH_MS
     // The archive read and the top-up are independent; only the backfill decision needs both.
     await settleAll([
       archived.then((entries) => { for (const entry of entries) emit(entry.post!) }),
@@ -457,7 +577,7 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
   for (const post of fresh) if (post.id) stored.set(post.id, post)
   const count = stored.size ? await s.put(handle, [...stored.values()]) : undefined
   for (const id of missing) if (!stored.has(id)) throw new Error('Archive is missing post bodies')
-  index = await record(s, handle, fresh, count, covered, warnings.length > 0, previous)
+  index = snapshot ?? await record(s, handle, fresh, count, covered, warnings.length > 0, previous)
   added = fresh.length
 
   // Final body, filtered and capped, newest first: what a read of the archive
@@ -513,6 +633,5 @@ async function importHistory(input: HistoryInput): Promise<HistoryResult> {
     source: 'fxtwitter',
     archive: { ...index, served: posts.filter((post) => !freshIds.has(post.id)).length, added, walked },
   }
-  for (const post of posts) input.onPost?.(post)
   return { profile, posts, meta }
 }

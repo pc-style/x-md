@@ -178,6 +178,10 @@ export const ImportMeta: Schema.Codec<T.ImportMeta> = Schema.StructWithRest(Sche
   newest: Schema.optionalKey(Schema.String),
   truncated: Schema.Boolean,
   floor_reached: Schema.Boolean,
+  historical_search: Schema.optionalKey(Schema.StructWithRest(Schema.Struct({
+    pages: Schema.Number,
+    added: Schema.Number,
+  }), [Schema.Record(Schema.String, Schema.Unknown)])),
   with_replies: Schema.Boolean,
   with_reposts: Schema.Boolean,
   only_replies: Schema.Boolean,

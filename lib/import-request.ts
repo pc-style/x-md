@@ -14,7 +14,7 @@ import type { FxTweet } from './fxtwitter.js'
 /** A walk past this is stopped and answered as a retryable partial failure. */
 const IMPORT_TIME_BUDGET_MS = 110_000
 
-export type ImportOptions = Omit<HistoryInput, 'signal' | 'onPost' | 'owner'>
+export type ImportOptions = Omit<HistoryInput, 'signal' | 'onPost' | 'owner' | 'searchCaller'>
 
 export type ParsedImport =
   | { ok: true; options: ImportOptions }
@@ -100,6 +100,7 @@ export async function runImport(
   try {
     return await importWithHistory({
       ...options, owner, signal,
+      searchCaller: caller.key ? { kind: 'key', id: caller.key.id, limit: caller.key.limit } : { kind: 'public', ip: owner.id },
       onPost: onPost && ((post) => { onPost(post); streamed = true }),
     })
   } catch (error) {

@@ -311,8 +311,14 @@ export interface ImportMeta {
   readonly newest?: string
   /** True when the range exceeded `max_posts` or a missing upstream page left it incomplete. */
   readonly truncated: boolean
-  /** True when upstream stopped answering before `since`: X serves roughly the 3200 most recent timeline entries. */
+  /** The recent timeline ended. Historical search can still return older posts. Follow next_until when present. */
   readonly floor_reached: boolean
+  /** Best-effort indexed history beyond the timeline. Search pages use the caller’s search allowance on cache misses. Search cannot guarantee completeness. */
+  readonly historical_search?: {
+    readonly pages: number
+    readonly added: number
+    readonly [key: string]: unknown
+  }
   readonly with_replies: boolean
   readonly with_reposts: boolean
   readonly only_replies: boolean
@@ -348,7 +354,7 @@ export interface ArchiveIndex {
   readonly newest?: string
   /** ISO 8601 time of the last walk that touched the archive. */
   readonly updated_at: string
-  /** True when the archive reaches X's timeline floor: nothing older exists upstream. */
+  /** The archive reached the recent timeline floor. Search results are cached separately. */
   readonly floor_reached: boolean
   /** ISO 8601 lower bound of the time range walks have covered so far. */
   readonly covered_since?: string

@@ -157,9 +157,15 @@ curl -sS -X POST https://mdfromx.com/mcp \
 
 ### Bulk import
 
-`x_md_import_posts` is the [bulk import](/docs/bulk-import) route as a tool: the same archive, coverage and continuation rules, the same validation, and the same allowance. Its text content is the JSON body the HTTP route returns. `structuredContent` holds `posts` (newest first, raw post objects), `meta` (the route's `meta`, with `truncated`, `covered_since`, `next_until` and `warnings`) and, when older posts remain, `next_arguments`. Pass `next_arguments` back unchanged and deduplicate post IDs across overlapping pages. If `meta.warnings` is present without a continuation, retry the same range.
+`x_md_import_posts` shares the [bulk import](/docs/bulk-import) archive and allowance. The default and maximum page size is **100 posts**. The text result contains the HTTP response as JSON.
 
-A call returns at most 100 posts, the cap every MCP list tool shares, and `max_posts` defaults to 100. Every call, continuation included, spends one bulk import from the allowance the HTTP routes spend. Without a key that is **3 per hour and 5 per day per address**. With a key it is the key's import allowance, 60 per 15 minutes by default. A spent allowance comes back as an `isError` result with code `rate_limited` and the seconds to wait. The response also carries `RateLimit` headers with the exhausted policy (`import-ip`, `import-ip-day` or `import-key`) at `r=0`, plus `Retry-After`. A keyed response is always `Cache-Control: private, no-store`.
+1. Read `posts` (newest first) and `meta` from `structuredContent`.
+2. Pass `next_arguments` back unchanged. Deduplicate post IDs across pages.
+3. If `meta.warnings` appears without a continuation, retry the same range.
+
+Each call, including a continuation, costs one import. Without a key you get **3 per hour and 5 per day** per address. Keys default to 60 per 15 minutes.
+
+On `rate_limited`, check `Retry-After` or the wait time in the error result. The exhausted policy shows `r=0` in `RateLimit`. Keyed responses use `Cache-Control: private, no-store`.
 
 ```bash
 curl -sS -X POST https://mdfromx.com/mcp \
