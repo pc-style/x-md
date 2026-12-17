@@ -146,11 +146,15 @@ export function setUncacheable(res: HeaderWriter): void {
   res.setHeader('Vercel-CDN-Cache-Control', 'no-store')
 }
 
+function importPolicies(caller: QuotaCaller) {
+  return caller.key ? [importKeyPolicy(caller.key.importLimit ?? IMPORT_KEY.quota)] : [IMPORT_IP, IMPORT_IP_DAY]
+}
+
 /** The policies that apply to `scope` for `caller`, front door first. */
 export function quotaPolicies(scope: QuotaScope, caller: QuotaCaller): QuotaPolicy[] {
   const policies: QuotaPolicy[] = [API_IP]
-  if (scope === 'import') return [...policies, ...(caller.key ? [importKeyPolicy(caller.key.importLimit ?? IMPORT_KEY.quota)] : [IMPORT_IP, IMPORT_IP_DAY])]
-  if (scope !== 'search') return policies
+  if (scope === 'import') policies.push(...importPolicies(caller))
+  if (scope !== 'search' && scope !== 'import') return policies
   policies.push(caller.key ? SEARCH_KEY : SEARCH_IP)
   policies.push(caller.key ? accountKeyPolicy(caller.key.limit) : ACCOUNT_IP)
   return policies
@@ -254,14 +258,14 @@ export type ImportCharge =
   | { allowed: false; policy: QuotaPolicy; retryAfter: number }
 
 /**
- * Spend one bulk import from every deeper `import` policy of `caller`: the key's
- * allowance, or both anonymous windows. Each counter is charged atomically, so
+ * Spend one import from the key's allowance or both anonymous windows. Search
+ * charges its own cache misses. Each counter is charged atomically, so
  * concurrent requests cannot overspend one; a request refused by a later policy
  * gives back what the earlier ones took, so it spends nothing, and one refused by
  * the first never touches the rest. `refund` gives a successful charge back.
  */
 export async function chargeImportAllowance(caller: QuotaCaller): Promise<ImportCharge> {
-  const [, ...deeper] = quotaPolicies('import', caller)
+  const deeper = importPolicies(caller)
   const charged: Array<{ key: string; windowSec: number; bucket: number }> = []
   const refund = async () => {
     await Promise.all(charged.map((entry) => refundRateLimit(entry.key, entry.windowSec, entry.bucket)))

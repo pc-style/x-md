@@ -317,6 +317,10 @@ export interface ImportMeta {
   readonly historical_search?: {
     readonly pages: number
     readonly added: number
+    /** Seconds to wait before continuing a throttled search. */
+    readonly retry_after?: number
+    /** Search allowance that was exhausted. */
+    readonly policy?: string
     readonly [key: string]: unknown
   }
   readonly with_replies: boolean
@@ -356,6 +360,8 @@ export interface ArchiveIndex {
   readonly updated_at: string
   /** The archive reached the recent timeline floor. Search results are cached separately. */
   readonly floor_reached: boolean
+  /** Oldest original in the timeline walk that reached the floor, independent of older saved slices. */
+  readonly timeline_floor?: string
   /** ISO 8601 lower bound of the time range walks have covered so far. */
   readonly covered_since?: string
   /** ISO 8601 upper bound of the time range walks have covered so far. */

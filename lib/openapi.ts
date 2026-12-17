@@ -1272,7 +1272,11 @@ function schemas(): Record<string, JsonSchema> {
         floor_reached: { type: 'boolean', description: 'The recent timeline ended. Historical search can still return older posts. Follow next_until when present.' },
         historical_search: {
           type: 'object', description: 'Best-effort indexed history beyond the timeline. Search pages use the caller’s search allowance on cache misses. Search cannot guarantee completeness.',
-          required: ['pages', 'added'], properties: { pages: { type: 'integer' }, added: { type: 'integer' } },
+          required: ['pages', 'added'], properties: {
+            pages: { type: 'integer' }, added: { type: 'integer' },
+            retry_after: { type: 'integer', description: 'Seconds to wait before continuing a throttled search.' },
+            policy: str('Search allowance that was exhausted.'),
+          },
         },
         with_replies: { type: 'boolean' },
         with_reposts: { type: 'boolean' },
@@ -1301,6 +1305,7 @@ function schemas(): Record<string, JsonSchema> {
         newest: str('ISO 8601 time of the newest original post held.'),
         updated_at: str('ISO 8601 time of the last walk that touched the archive.'),
         floor_reached: { type: 'boolean', description: 'The archive reached the recent timeline floor. Search results are cached separately.' },
+        timeline_floor: str('Oldest original in the timeline walk that reached the floor, independent of older saved slices.'),
         covered_since: str('ISO 8601 lower bound of the time range walks have covered so far.'),
         covered_until: str('ISO 8601 upper bound of the time range walks have covered so far.'),
         incomplete: { type: 'boolean', description: 'A page was missing; the next import re-walks the requested range.' },

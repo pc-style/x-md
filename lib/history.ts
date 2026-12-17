@@ -40,6 +40,8 @@ export interface HistoryIndex {
   updated_at: string
   /** The archive reaches X's timeline floor: there is nothing older to fetch. */
   floor_reached: boolean
+  /** Oldest original from the walk that reached the floor, excluding unrelated saved ranges. */
+  timeline_floor?: string
   /** The time range walks have covered so far (ISO 8601); gaps are computed against this, not against post dates. */
   covered_since?: string
   covered_until?: string
@@ -50,7 +52,7 @@ export interface HistoryIndex {
 
 export interface HistoryMeta extends ImportMeta {
   /** Search results are cached separately and never prove timeline coverage. */
-  historical_search?: { pages: number; added: number }
+  historical_search?: { pages: number; added: number; retry_after?: number; policy?: string }
   archive: HistoryIndex & {
     /** Posts in this response that came from the archive rather than a fresh walk. */
     served: number
@@ -153,11 +155,11 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
         if (renew === 'writer') await run([['DEL', k.index, k.ids, k.posts]])
         return undefined
       }
-      return { handle: map.handle ?? handle, count: Number(map.count ?? 0), oldest: map.oldest || undefined, newest: map.newest || undefined, updated_at: map.updated_at ?? new Date(0).toISOString(), floor_reached: map.floor_reached === '1', covered_since: map.covered_since || undefined, covered_until: map.covered_until || undefined, incomplete: map.incomplete === '1', coverage_version: Number(map.coverage_version ?? 0) }
+      return { handle: map.handle ?? handle, count: Number(map.count ?? 0), oldest: map.oldest || undefined, newest: map.newest || undefined, updated_at: map.updated_at ?? new Date(0).toISOString(), floor_reached: map.floor_reached === '1', timeline_floor: map.timeline_floor || undefined, covered_since: map.covered_since || undefined, covered_until: map.covered_until || undefined, incomplete: map.incomplete === '1', coverage_version: Number(map.coverage_version ?? 0) }
     },
     async writeIndex(index) {
       const k = keys(index.handle)
-      await run([['HSET', k.index, 'handle', index.handle, 'count', index.count, 'oldest', index.oldest ?? '', 'newest', index.newest ?? '', 'updated_at', index.updated_at, 'floor_reached', index.floor_reached ? '1' : '0', 'covered_since', index.covered_since ?? '', 'covered_until', index.covered_until ?? '', 'incomplete', index.incomplete ? '1' : '0', 'coverage_version', COVERAGE_VERSION], ...expire(k)])
+      await run([['HSET', k.index, 'handle', index.handle, 'count', index.count, 'oldest', index.oldest ?? '', 'newest', index.newest ?? '', 'updated_at', index.updated_at, 'floor_reached', index.floor_reached ? '1' : '0', 'timeline_floor', index.timeline_floor ?? '', 'covered_since', index.covered_since ?? '', 'covered_until', index.covered_until ?? '', 'incomplete', index.incomplete ? '1' : '0', 'coverage_version', COVERAGE_VERSION], ...expire(k)])
     },
     async put(handle, posts) {
       const k = keys(handle)
@@ -171,7 +173,8 @@ function redisStore(config: NonNullable<ReturnType<typeof redisConfig>>): Store 
           zadd.push(postTime(post), post.id!)
           hset.push(post.id!, JSON.stringify(post))
         }
-        chunks.push([zadd, hset, ['ZCARD', k.ids], ...expire(k)])
+        // Readers discover IDs through ZRANGE. Publish the bodies first.
+        chunks.push([hset, zadd, ['ZCARD', k.ids], ...expire(k)])
       }
       if (!chunks.length) {
         const [count] = await run<number>([['ZCARD', k.ids]])
@@ -264,7 +267,7 @@ export interface HistoryInput extends Omit<ImportInput, 'withReplies' | 'withRep
   refresh?: boolean
 }
 
-interface Coverage { since?: number; until: number; floor: boolean }
+interface Coverage { since?: number; until: number; floor: boolean; timelineFloor?: string }
 
 /**
  * Write the index for posts already stored (`count` is the archive size that
@@ -303,6 +306,7 @@ async function record(s: Store, handle: string, posts: FxTweet[], count: number 
     newest: Number.isFinite(newestMs) ? new Date(newestMs).toISOString() : undefined,
     updated_at: new Date().toISOString(),
     floor_reached: floor,
+    timeline_floor: floor ? covered.find(interval => interval.floor)?.timelineFloor ?? previous?.timeline_floor : undefined,
     incomplete,
     coverage_version: COVERAGE_VERSION,
     covered_since: coveredSince === undefined ? undefined : new Date(coveredSince).toISOString(),
@@ -356,7 +360,8 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   const { meta, posts } = result
   const start = Date.now()
   const lower = input.since?.getTime() ?? 0
-  const upper = Math.min(Date.parse(meta.until), meta.archive.oldest ? Date.parse(meta.archive.oldest) - 1 : Infinity)
+  const floor = meta.archive.timeline_floor ?? meta.oldest
+  const upper = Math.min(Date.parse(meta.until), floor ? Date.parse(floor) - 1 : Infinity)
   if (upper <= lower) return
   const cap = input.maxPosts ?? 500
   // A repost carries the original's date and can fall below the timeline floor.
@@ -376,6 +381,7 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   let boundary = upper
   let pages = 0
   let more = true
+  let throttled: ConvertError | undefined
   try {
     while (pages < 3 && more) {
       input.signal?.throwIfAborted()
@@ -403,6 +409,7 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
   } catch (error) {
     const timedOut = input.signal?.aborted && input.signal.reason === error && input.signal.reason?.name === 'TimeoutError'
     if (!byId.size || !(timedOut || (error instanceof ConvertError && (error.status >= 500 || error.status === 429)))) throw error
+    if (error instanceof ConvertError && error.status === 429) throttled = error
     meta.warnings = ['page_missing']
   }
   const sorted = [...byId.values()].sort((a, b) => postTime(b) - postTime(a))
@@ -412,14 +419,14 @@ async function extendHistory(result: HistoryResult, input: HistoryInput, caller:
     meta.newest = new Date(postTime(originals[0])).toISOString()
     meta.oldest = new Date(postTime(originals[originals.length - 1])).toISOString()
   }
-  if (sorted.length > cap || meta.truncated) {
+  if (sorted.length > cap || (meta.truncated && result.posts.length === cap)) {
     const cutoff = postTime(result.posts[cap - 1]) - 1
     boundary = more ? Math.max(boundary, cutoff) : cutoff
   }
   meta.truncated = meta.truncated || more || sorted.length > cap
   meta.next_until = meta.truncated && boundary > lower && boundary < Date.parse(meta.until) ? new Date(boundary).toISOString() : undefined
   meta.count = result.posts.length
-  meta.historical_search = { pages, added: result.posts.filter(p => !timelineIds.has(p.id)).length }
+  meta.historical_search = { pages, added: result.posts.filter(p => !timelineIds.has(p.id)).length, retry_after: throttled?.retryAfter, policy: throttled?.policy }
   meta.archive.served = Math.min(meta.archive.served, meta.count - meta.historical_search.added)
   meta.duration_ms += Date.now() - start
 }
@@ -523,7 +530,10 @@ async function importHistory(input: HistoryInput, snapshot?: HistoryIndex): Prom
     walks.push(result.meta)
     // A capped walk did not reach `from`; what it covered ends at its oldest post.
     const reachedFrom = !result.meta.truncated
-    if (!result.meta.warnings?.length) covered.push({ since: reachedFrom && result.meta.floor_reached ? undefined : reachedFrom ? from : (result.meta.next_until ? Date.parse(result.meta.next_until) : result.meta.oldest ? Date.parse(result.meta.oldest) : to), until: to, floor: reachedFrom && result.meta.floor_reached })
+    if (!result.meta.warnings?.length) covered.push({
+      since: reachedFrom && result.meta.floor_reached ? undefined : reachedFrom ? from : (result.meta.next_until ? Date.parse(result.meta.next_until) : result.meta.oldest ? Date.parse(result.meta.oldest) : to),
+      until: to, floor: reachedFrom && result.meta.floor_reached, timelineFloor: result.meta.oldest,
+    })
     return result
   }
 

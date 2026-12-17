@@ -181,6 +181,8 @@ export const ImportMeta: Schema.Codec<T.ImportMeta> = Schema.StructWithRest(Sche
   historical_search: Schema.optionalKey(Schema.StructWithRest(Schema.Struct({
     pages: Schema.Number,
     added: Schema.Number,
+    retry_after: Schema.optionalKey(Schema.Number),
+    policy: Schema.optionalKey(Schema.String),
   }), [Schema.Record(Schema.String, Schema.Unknown)])),
   with_replies: Schema.Boolean,
   with_reposts: Schema.Boolean,
@@ -204,6 +206,7 @@ export const ArchiveIndex: Schema.Codec<T.ArchiveIndex> = Schema.StructWithRest(
   newest: Schema.optionalKey(Schema.String),
   updated_at: Schema.String,
   floor_reached: Schema.Boolean,
+  timeline_floor: Schema.optionalKey(Schema.String),
   covered_since: Schema.optionalKey(Schema.String),
   covered_until: Schema.optionalKey(Schema.String),
   incomplete: Schema.optionalKey(Schema.Boolean),

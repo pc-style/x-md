@@ -87,13 +87,34 @@ describe('history beyond the timeline', () => {
     expect(result.meta).toMatchObject({ count: 1001, truncated: true, warnings: ['page_missing'], next_until: new Date(FLOOR - 1).toISOString() })
   })
 
+  test('an unrelated old slice cannot hide a gap below a later timeline floor', async () => {
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.posts = [post(FLOOR - 100 * HOUR)]
+      return result
+    })
+    await importWithHistory({ handle: 'ada', since: new Date(FLOOR - 101 * HOUR), until: new Date(FLOOR - 99 * HOUR) })
+    vi.mocked(importProfilePosts).mockImplementationOnce(async options => {
+      const result = await fakeEngine(options)
+      result.meta.oldest = new Date(FLOOR).toISOString()
+      return result
+    })
+    await importWithHistory({ handle: 'ada', maxPosts: 3200, refresh: true })
+    const middle = post(FLOOR - 40 * HOUR)
+    vi.mocked(browse).mockResolvedValueOnce(page([middle]))
+    const result = await importWithHistory({ handle: 'ada', maxPosts: 3200, searchCaller })
+    expect(result.posts).toContainEqual(middle)
+    expect(result.meta.archive.timeline_floor).toBe(new Date(FLOOR).toISOString())
+  })
+
   test('a dated request filters indexed replies and preserves progress on quota exhaustion', async () => {
     const until = new Date(FLOOR - HOUR)
     const since = new Date(FLOOR - 6 * HOUR)
     vi.mocked(browse).mockResolvedValueOnce(page([post(FLOOR), post(FLOOR - 2 * HOUR), post(FLOOR - 4 * HOUR), post(FLOOR - 8 * HOUR)], 'more'))
-      .mockRejectedValueOnce(new ConvertError(429, 'Limit', 'rate_limited'))
+      .mockRejectedValueOnce(new ConvertError(429, 'Limit', 'rate_limited', 31, 'search-key'))
     const result = await importWithHistory({ handle: 'ada', onlyReplies: true, since, until, searchCaller })
     expect(result.posts).toEqual([post(FLOOR - 4 * HOUR)])
+    expect(result.meta.historical_search).toMatchObject({ retry_after: 31, policy: 'search-key' })
     expect(result.meta).toMatchObject({ truncated: true, warnings: ['page_missing'], next_until: new Date(FLOOR - 4 * HOUR - 1).toISOString() })
   })
 

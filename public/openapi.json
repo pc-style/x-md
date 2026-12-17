@@ -11545,6 +11545,14 @@
               },
               "added": {
                 "type": "integer"
+              },
+              "retry_after": {
+                "type": "integer",
+                "description": "Seconds to wait before continuing a throttled search."
+              },
+              "policy": {
+                "type": "string",
+                "description": "Search allowance that was exhausted."
               }
             }
           },
@@ -11642,6 +11650,10 @@
           "floor_reached": {
             "type": "boolean",
             "description": "The archive reached the recent timeline floor. Search results are cached separately."
+          },
+          "timeline_floor": {
+            "type": "string",
+            "description": "Oldest original in the timeline walk that reached the floor, independent of older saved slices."
           },
           "covered_since": {
             "type": "string",
