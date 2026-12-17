@@ -98,10 +98,14 @@ test('the cache lookup overlaps the front-door charge, and a rejection answers 4
   expect(commands).toEqual(['GET'])
 })
 
-test.each(['followers', 'following'])('a redacted %s cursor stops retries before the cache or provider', async resource => {
+test.each([
+  ['followers', 'v1.REDACTED'],
+  ['following', 'REDACTED@20'],
+  ['followers', 'v1.abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'],
+])('rejects an unsupported %s cursor before the cache or provider: %s', async (resource, cursor) => {
   const { commands } = sharedStore()
   vi.mocked(chargeRequestQuota).mockResolvedValueOnce(verdict(true))
-  const { req, res, body } = exchange({ resource, handle: 'ada', cursor: 'v1.REDACTED', limit: '100', format: 'json' }, 'application/json')
+  const { req, res, body } = exchange({ resource, handle: 'ada', cursor, limit: '100', format: 'json' }, 'application/json')
   await handler(req, res)
   expect(res.statusCode).toBe(400)
   expect(JSON.parse(body())).toMatchObject({ code: 'invalid_option', detail: expect.stringContaining('nextCursor') })
