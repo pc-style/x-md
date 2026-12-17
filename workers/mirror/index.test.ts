@@ -54,6 +54,15 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+test.each(['/og.png', '/og/docs/posts.png'])('serves the matching host’s social card for %s', async path => {
+  for (const host of ['mdfromx.com', 'fast.mdfromx.com']) {
+    env.ASSETS.fetch.mockResolvedValueOnce(new Response('image', { headers: { 'Content-Type': 'image/png' } }))
+    const response = await worker.fetch(new Request(`https://${host}${path}`), env, context())
+    expect(response.status).toBe(200)
+    expect(env.ASSETS.fetch).toHaveBeenLastCalledWith(`https://${host}${host === 'mdfromx.com' ? '' : '/fast'}${path}`)
+  }
+})
+
 test('serves a Markdown HIT without waiting for its one conversion event', async () => {
   const pending = Promise.withResolvers<Response>()
   send.mockReturnValueOnce(pending.promise)

@@ -1,4 +1,4 @@
-import { domainFile, domainText, PARALLEL_HOSTS } from '../../lib/domain-pages.js'
+import { domainFile, domainText, PARALLEL_HOST, PARALLEL_HOSTS } from '../../lib/domain-pages.js'
 import { markdownConversionEvent, sendServerEvents } from '../../lib/server-events.js'
 import { apiRoute } from './routes.js'
 import { cacheCopy, edgeKey } from './edge-cache.js'
@@ -30,6 +30,7 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
 
   async function asset(url: URL, file: string, assets: Bindings['ASSETS']): Promise<Response> {
     const read = (path: string) => assets.fetch(`${url.origin}/${path}`)
+    if (file.endsWith('.png') && url.hostname === `fast.${PARALLEL_HOST}`) return read(`fast/${file}`)
     const response = await read(file)
     if (!response.ok || /\.(png|gz)$/.test(file)) return response
     let body = domainText(await response.text(), url.origin)

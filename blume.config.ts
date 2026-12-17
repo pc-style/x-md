@@ -58,6 +58,8 @@ export default defineConfig({
     },
   },
   navigation: {
+    // Start expanded so Blume embeds every link. A closed group fetches an
+    // extensionless fragment that the mirror and static preview don't serve.
     sidebar: [
       '/',
       {
@@ -71,18 +73,21 @@ export default defineConfig({
         label: 'Guides',
         icon: 'book-open',
         display: 'group',
+        collapsed: false,
         items: ['/bulk-import', '/x-circle'],
       },
       {
         label: 'API reference',
         icon: 'file-text',
         display: 'group',
+        collapsed: false,
         items: ['/pagination', '/responses', '/reliability', '/errors', '/versioning'],
       },
       {
         label: 'Integrations',
         icon: 'plug',
         display: 'group',
+        collapsed: false,
         items: ['/sdk', '/agents', '/mcp'],
       },
     ],

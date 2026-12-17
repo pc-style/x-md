@@ -43,7 +43,7 @@ export function setupTheme(root: HTMLElement) {
   const apply = (theme: 'light' | 'dark') => {
     document.documentElement.dataset.theme = theme
     document.documentElement.style.colorScheme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
+    document.querySelector('meta[name="theme-color"]:not([data-fixed])')?.setAttribute(
       'content',
       theme === 'dark' ? '#070f1c' : '#ffffff',
     )
