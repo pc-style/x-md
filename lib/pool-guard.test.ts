@@ -134,6 +134,15 @@ test('search throttling leaves profiles available', async () => {
   expect(await fetchFxProfile('test', undefined, false)).toEqual({ name: 'Primary' })
 })
 
+test('one direct search throttle pauses new search admissions without holding profiles', async () => {
+  await reportPoolFailure('search', 'throttled')
+  vi.setSystemTime(Date.now() + 59_999)
+  expect(await admitPoolRequest('search')).toBe(false)
+  expect(await admitPoolRequest('fx')).toMatch(/^fx:/)
+  vi.setSystemTime(Date.now() + 1)
+  expect(await admitPoolRequest('search')).toMatch(/^search:/)
+})
+
 test('temporary failure needs three observations, respects the longest pause and recovers', async () => {
   await reportPoolFailure('fx', 'unavailable')
   await reportPoolFailure('fx', 'unavailable')

@@ -38,6 +38,11 @@ pool. A hold blocks new admissions. Requests admitted before the hold can
 still start or finish. The production Worker checks every five minutes and
 retries undelivered suspension and unconfirmed-ticket alerts only.
 
+A direct search 429 does not establish whether the limit is session-specific.
+Both backends pause direct search for 60 seconds rather than immediately
+retrying on another account. The affected session cools for 15 minutes.
+This temporary pause leaves profile reads available.
+
 1. Confirm the provider has restored access. Keep suspended credentials out of
    service. Review the private Worker's startup quarantine and verify that no
    direct caller can bypass shared admission. Verify both production backends

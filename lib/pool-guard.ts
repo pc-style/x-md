@@ -9,7 +9,12 @@ import { deliverServerEvents, serverEvent } from './server-events.js'
 export const ACCOUNT_BASE = 'https://xmd-fx.pcstyle.workers.dev'
 const accountHost = new URL(ACCOUNT_BASE).hostname
 export function isAccountBase(base: string) {
-  return new URL(base).hostname.replace(/\.$/, '') === accountHost
+  try {
+    return new URL(base).hostname.replace(/\.$/, '') === accountHost
+  } catch {
+    // Leave invalid entries to the normal fetch failure and failover path.
+    return false
+  }
 }
 
 type Source = 'fx' | 'search'
