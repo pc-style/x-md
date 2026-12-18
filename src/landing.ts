@@ -160,6 +160,9 @@ export function landingHtml(chrome: ChromeData = {}): string {
   return `
 <div class="x-root flight w-full max-w-full overflow-x-clip">
   <a href="#convert" class="skip-link">Skip to converter</a>
+  <aside aria-label="Service notice" class="bg-code px-4 py-2.5 text-center text-sm text-balance text-code-ink">
+    <strong class="text-code-key">Service disruption.</strong> Search, profile lookups and imports may fail. Please try again later.
+  </aside>
   ${headerHtml({ page: 'landing', ...chrome })}
 
   <main id="top" class="w-full max-w-full overflow-x-clip">
