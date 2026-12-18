@@ -1,6 +1,7 @@
 import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
 import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
+import { ACCOUNT_BASE, admitPoolRequest, reportPoolFailure } from './pool-guard.js'
 
 /**
  * Upstream pool. `FXTWITTER_BASE_URL` is one base URL or a comma-separated
@@ -312,10 +313,17 @@ async function fxFetchJson<T>(
   base = pickFxBase(),
   cooldownMap: Map<string, number> = coolUntil,
   timeoutMs = FX_FETCH_TIMEOUT_MS,
+  bulk = false,
 ): Promise<T> {
   let response: Response
   const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
   if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
+  const guarded = base === ACCOUNT_BASE
+  const search = path.startsWith('2/search?')
+  if (guarded && !await admitPoolRequest('fx', bulk, ms => abortableDelay(ms, signal))) {
+    throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', 60)
+  }
+  signal?.throwIfAborted()
   const timeout = AbortSignal.timeout(timeoutMs)
   try {
     response = await providerFetch('fxtwitter', `${base}/${path}`, {
@@ -327,6 +335,7 @@ async function fxFetchJson<T>(
     // A shortened caller timeout caps one conversion's slice without proving the
     // base is broken, so only the full upstream timeout cools down the pool.
     const tightenedTimeout = timeoutMs < FX_FETCH_TIMEOUT_MS && timeout.aborted
+    if (guarded && !tightenedTimeout && !search) await reportPoolFailure('fx', 'unavailable')
     // A base that cannot be reached or times out sits out like one answering 5xx,
     // so the rest of the pool stops sending it traffic.
     if (!tightenedTimeout && (FX_BASES.length > 1 || base === browseFallback)) {
@@ -335,8 +344,17 @@ async function fxFetchJson<T>(
     throw new ConvertError(502, 'Failed to reach FxTwitter API.', 'fxtwitter_network')
   }
 
+  // This describes the credential used by the Worker, never a suspended
+  // profile being looked up. A normal profile 404 must not trip the pool.
+  if (guarded && response.headers.get('x-xmd-pool-suspended') === '1') {
+    await reportPoolFailure('fx', 'suspended')
+    throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', 60)
+  }
   if (response.status === 429) {
     const retryAfter = retryAfterSeconds(response.headers.get('retry-after')) ?? 5
+    // Search has its own shared breaker in browse.ts.
+    if (guarded && search) throw new ConvertError(503, 'Search is rate limited.', 'upstream_rate_limited', retryAfter)
+    if (guarded) await reportPoolFailure('fx', 'throttled', retryAfter)
     const now = Date.now()
     const deadline = Math.max(cooldownMap.get(base) ?? 0, now + retryAfter * 1000)
     cooldownMap.set(base, deadline)
@@ -346,7 +364,8 @@ async function fxFetchJson<T>(
   // A self-hosted instance whose accounts are exhausted answers 5xx rather than
   // 429; in a pool that base sits out briefly and the page moves to the next one.
   // Search has its own breaker. A search-only outage must not disable profile reads.
-  const searchOnly = path.startsWith('2/search?') && !response.headers.has('retry-after')
+  const searchOnly = search && !response.headers.has('retry-after')
+  if (guarded && response.status >= 500 && !searchOnly) await reportPoolFailure('fx', 'unavailable', retryAfterSeconds(response.headers.get('retry-after')))
   if (response.status >= 500 && (FX_BASES.length > 1 || base === browseFallback) && !searchOnly) {
     cooldownMap.set(base, Math.max(cooldownMap.get(base) ?? 0, Date.now() + Math.max(FX_UPSTREAM_ERROR_COOLDOWN_MS, (retryAfterSeconds(response.headers.get('retry-after')) ?? 0) * 1000)))
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_rate_limited', 0)
@@ -473,7 +492,7 @@ export async function fetchFxProfile(handle: string, signal?: AbortSignal, retry
   for (;;) {
     tried.push(base)
     try {
-      const data = await fxFetchJson<{ user?: FxAuthor }>(`2/profile/${encodeURIComponent(handle)}`, signal, base)
+      const data = await fxFetchJson<{ user?: FxAuthor }>(`2/profile/${encodeURIComponent(handle)}`, signal, base, coolUntil, undefined, !retry)
       if (!data.user) throw new ConvertError(503, 'X profile could not be resolved upstream. Retry shortly.', 'upstream_unavailable', 30)
       return data.user
     } catch (error) {
@@ -571,7 +590,7 @@ export async function fetchFxProfileStatuses(
           if (won) return undefined
           base = pickFxBaseAvoiding(missed, fallback) ?? pickFxBaseAvoiding([], fallback) ?? pickFxBase()
           requests += 1
-          return fxFetchJson<Partial<FxListResponse<FxTweet>>>(path, signal, base)
+          return fxFetchJson<Partial<FxListResponse<FxTweet>>>(path, signal, base, coolUntil, undefined, !options.browse)
         })
       } catch (error) {
         // FxTwitter intermittently answers NOT_FOUND for a valid timeline cursor.

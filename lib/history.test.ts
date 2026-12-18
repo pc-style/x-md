@@ -272,6 +272,15 @@ describe('importWithHistory', () => {
     expect(result.meta).toMatchObject({ count: 11, warnings: ['page_missing'], truncated: true, next_until: since.toISOString(), archive: { incomplete: true } })
   })
 
+  test('a busy backfill preserves the completed top-up and its resume boundary', async () => {
+    const since = new Date(NOW - 10 * HOUR)
+    await importWithHistory({ handle: 'ada', since })
+    vi.mocked(importProfilePosts).mockImplementationOnce(fakeEngine).mockRejectedValueOnce(new ConvertError(503, 'Busy', 'import_busy', 60))
+    const result = await importWithHistory({ handle: 'ada', until: new Date(NOW + HOUR) })
+    expect(result.meta).toMatchObject({ count: 12, warnings: ['page_missing'], truncated: true, next_until: since.toISOString() })
+    expect(result.posts[0].id).toBe(idAt(NOW + HOUR))
+  })
+
   test('a later import only tops up the gap and serves the rest from the archive', async () => {
     await importWithHistory({ handle: 'ada', since: new Date(NOW - 100 * HOUR), until: new Date(NOW), maxPosts: 5000 })
     vi.mocked(importProfilePosts).mockClear()

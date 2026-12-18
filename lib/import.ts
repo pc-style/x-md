@@ -31,6 +31,8 @@
  */
 import { withImportSlot, type ImportOwner } from './import-admission.js'
 import { ConvertError } from './errors.js'
+import { ACCOUNT_BASE, alertPool } from './pool-guard.js'
+import { rateLimit } from './ratelimit.js'
 import { UPSTREAM_CANCELLED } from './server-events.js'
 import { cursorAt, decodeTimelineCursor, snowflakeAt, snowflakeTime } from './fx-cursor.js'
 import { FX_BASES, FX_SHORT_PAGE, confirmedProfileMiss, fetchFxProfile, fetchFxProfileStatuses, isFxAccountMissing, isFxBaseFailure, isFxProfileMiss, type FxAuthor, type FxProfileStatusesOptions, type FxTweet } from './fxtwitter.js'
@@ -41,6 +43,7 @@ export const IMPORT_DEFAULT_CONCURRENCY = 16
 /** Per upstream base; a pool of N bases allows N times as many chains in flight. */
 export const IMPORT_MAX_CONCURRENCY_PER_BASE = 32
 export const IMPORT_MAX_CONCURRENCY = IMPORT_MAX_CONCURRENCY_PER_BASE * FX_BASES.length
+const guarded = FX_BASES.includes(ACCOUNT_BASE)
 
 /** Posts a window should hold: about one upstream page. Benchmarked (bench/RESULTS.md): 30 beat 60/120/240 on throughput at equal completeness, for ~30% more upstream requests. */
 const WINDOW_TARGET_POSTS = 30
@@ -63,15 +66,15 @@ const PAGE_RETRIES = 4
  * third copy bought ~5% on the median for half again the requests (simulated,
  * scripts/bench-posts.ts --sim).
  */
-const FIRST_PAGE_HEDGE = 2
+const FIRST_PAGE_HEDGE = guarded ? 1 : 2
 /**
  * Profile requests in flight at once, and per import. The profile endpoint
  * answers a spurious NOT_FOUND about as often as a page comes back short, and
  * a miss takes ~2.5 s to arrive against ~1.2 s for an answer, which on a warm
  * request is longer than the walk; a third copy goes out only when both miss.
  */
-const PROFILE_COPIES = 2
-const PROFILE_ATTEMPTS = 3
+const PROFILE_COPIES = guarded ? 1 : 2
+const PROFILE_ATTEMPTS = guarded ? 2 : 3
 /**
  * Copies of a window page that may hold part of the answer, for walks up to
  * HEDGED_WALK_MAX_POSTS or over a range up to HEDGED_RANGE_MAX_MS (a filtered
@@ -79,7 +82,7 @@ const PROFILE_ATTEMPTS = 3
  * page. A deep walk keeps one copy per page, as its many chains already hide a
  * slow one and doubling it would double its upstream cost.
  */
-const WINDOW_PAGE_HEDGE = 2
+const WINDOW_PAGE_HEDGE = guarded ? 1 : 2
 const HEDGED_WALK_MAX_POSTS = IMPORT_DEFAULT_MAX_POSTS
 const HEDGED_RANGE_MAX_MS = 24 * 3_600_000
 
@@ -269,7 +272,18 @@ function fetchProfile(handle: string, signal: AbortSignal): Promise<FxAuthor> {
 }
 
 export async function importProfilePosts(input: ImportInput): Promise<ImportResult> {
-  return withImportSlot(() => walkProfilePosts(input), input.owner)
+  return withImportSlot(async () => {
+    // Distributed bursts can stay below every IP's allowance. Count fresh
+    // anonymous walks only, after admission, never archive reads or busy leases.
+    if (guarded && input.owner?.kind === 'ip') {
+      const starts = await rateLimit('import:anonymous-starts', 8, 300, true)
+      if (!starts.allowed) {
+        if (!starts.degraded) await alertPool('fx', 'import_pressure')
+        throw new ConvertError(503, 'Fresh import capacity is busy. Retry after the indicated delay.', 'import_busy', starts.retryAfter)
+      }
+    }
+    return walkProfilePosts(input)
+  }, input.owner)
 }
 
 async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
@@ -282,7 +296,7 @@ async function walkProfilePosts(input: ImportInput): Promise<ImportResult> {
   // Deep imports run one request per chain. On Workers, connections beyond
   // six queue inside fetch, spending the page timeout before they can start.
   const deepWorker = process.env.XMD_WORKER === '1' && maxPosts > HEDGED_WALK_MAX_POSTS
-  const concurrency = clampInt(input.concurrency ?? IMPORT_DEFAULT_CONCURRENCY, IMPORT_DEFAULT_CONCURRENCY, deepWorker ? 6 : IMPORT_MAX_CONCURRENCY)
+  const concurrency = clampInt(input.concurrency ?? IMPORT_DEFAULT_CONCURRENCY, IMPORT_DEFAULT_CONCURRENCY, guarded ? 2 : deepWorker ? 6 : IMPORT_MAX_CONCURRENCY)
   const until = input.until?.getTime() ?? Date.now()
   const since = input.since?.getTime()
   if (since !== undefined && since >= until) throw new ConvertError(400, '`since` must be earlier than `until`.', 'invalid_option')

@@ -10,7 +10,7 @@ import type { NotFoundResolution } from './errors.js'
 import type { FxTweet, FxMediaItem } from './fxtwitter.js'
 import type { FetchSource } from './tweet-fetch.js'
 
-type Properties = Record<string, string | number | boolean | null>
+type Properties = Record<string, string | number | boolean | null | { type: string; value: string }[]>
 type Provider = 'fxtwitter' | 'syndication' | 'contextdev' | 'firecrawl' | 'xsearch'
 interface MarkdownConversion {
   stage: 'request' | 'validation' | 'fetch' | 'render' | 'complete'
@@ -43,16 +43,20 @@ export interface ServerEvent {
 }
 const context = new AsyncLocalStorage<Context>()
 
+export async function sendServerEvents(batch: ServerEvent[]): Promise<void> {
+  await deliverServerEvents(batch)
+}
+
 /**
  * The one capture transport, with the production gate. No caller data. A request's
  * events, completion included, leave in one call to PostHog's batch endpoint when
  * it finishes, so a busy request costs one round trip instead of one per event.
  * `endpoint_called` alone is sent on arrival, so a crashed request still counts.
  */
-export async function sendServerEvents(batch: ServerEvent[]): Promise<void> {
+export async function deliverServerEvents(batch: ServerEvent[]): Promise<boolean> {
   const token = process.env.POSTHOG_PROJECT_TOKEN || process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
   const host = process.env.POSTHOG_HOST || process.env.NEXT_PUBLIC_POSTHOG_HOST
-  if (process.env.VERCEL_ENV !== 'production' || !token || !host?.startsWith('https://') || !batch.length) return
+  if (process.env.VERCEL_ENV !== 'production' || !token || !host?.startsWith('https://') || !batch.length) return false
   try {
     const response = await fetch(`${host.replace(/\/$/, '')}/batch/`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000),
@@ -65,8 +69,10 @@ export async function sendServerEvents(batch: ServerEvent[]): Promise<void> {
       })) }),
     })
     if (!response.ok) console.warn('[analytics] PostHog rejected an event')
+    return response.ok
   } catch {
     console.warn('[analytics] PostHog event delivery failed')
+    return false
   }
 }
 
