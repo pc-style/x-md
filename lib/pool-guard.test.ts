@@ -30,7 +30,7 @@ afterEach(() => {
 
 test('a credential suspension holds both paths across time, leaving the independent standby available', async () => {
   const { fetchFxProfile } = await import('./fxtwitter.js')
-  const fetcher = vi.fn(async url => String(url).startsWith(standby)
+  const fetcher = vi.fn(async url => new URL(url).origin === standby
     ? Response.json({ user: { name: 'Backup' } })
     : new Response(null, { status: 503, headers: { 'X-Xmd-Pool-Suspended': '1' } }))
   vi.stubGlobal('fetch', fetcher)
