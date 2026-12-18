@@ -1,5 +1,11 @@
 # mdfromx
 
+## 0.1.5
+
+### Patch Changes
+
+- deb7e4a: Expose historical search page and post counts on bulk imports and clarify how to continue beyond the recent timeline.
+
 ## 0.1.4
 
 ### Patch Changes
