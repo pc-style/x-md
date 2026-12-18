@@ -17,7 +17,8 @@ beforeEach(() => {
   vi.stubEnv('KV_REST_API_URL', '')
   vi.stubEnv('UPSTASH_REDIS_REST_URL', '')
   vi.stubEnv('VERCEL_ENV', 'test')
-  vi.stubEnv('FXTWITTER_BASE_URL', ACCOUNT_BASE)
+  // An equivalent configured URL must still share the account hold and import cap.
+  vi.stubEnv('FXTWITTER_BASE_URL', 'https://XMD-FX.pcstyle.workers.dev:443/')
   vi.stubEnv('FXTWITTER_BROWSE_FALLBACK', standby)
   resetKv()
   resetRateLimits()

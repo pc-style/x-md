@@ -7,6 +7,11 @@ import { deliverServerEvents, serverEvent } from './server-events.js'
 // Only this deployment shares credentials between FxEmbed and direct search.
 // The public standby is independent and must remain available during a hold.
 export const ACCOUNT_BASE = 'https://xmd-fx.pcstyle.workers.dev'
+const accountHost = new URL(ACCOUNT_BASE).hostname
+export function isAccountBase(base: string) {
+  return new URL(base).hostname.replace(/\.$/, '') === accountHost
+}
+
 type Source = 'fx' | 'search'
 type Failure = 'suspended' | 'auth' | 'unavailable' | 'throttled'
 const prefix = 'xmd:account-pool:v1'

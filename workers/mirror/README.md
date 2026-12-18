@@ -34,8 +34,9 @@ counts. Production starts closed even on an empty Redis database. Preview and
 staging cannot use the shared accounts. Independent standby reads still work.
 Each dispatch records a ticket before contacting the provider. If a completion
 write is lost, the next admission or health check after 20 seconds closes the
-pool. This grace period allows concurrent calls to finish. The production Worker
-also checks every five minutes and retries undelivered alerts without traffic.
+pool. A hold blocks new admissions. Requests admitted before the hold can
+still start or finish. The production Worker checks every five minutes and
+retries undelivered suspension and unconfirmed-ticket alerts only.
 
 1. Confirm the provider has restored access. Keep suspended credentials out of
    service. Review the private Worker's startup quarantine and verify that no
@@ -44,7 +45,10 @@ also checks every five minutes and retries undelivered alerts without traffic.
 2. After operator approval, deploy the reviewed Worker and session configuration
    while the shared hold remains in place. Leave individual suspension markers
    intact. They follow credentials, not display names.
-3. Drain in-flight requests while held. In one Redis transaction, delete
+3. Drain in-flight requests and background reports on both backends while held.
+   Approval clears the account hold only. Source cooldowns, including late
+   failure reports, still apply even when `held` is false. Let them expire
+   before verifying access. In one Redis transaction, delete
    `xmd:account-pool:v1:outstanding` and set `xmd:account-pool:v1:hold` to
    `reviewed`. Verify `held: false` and a single authorized read. To stop
    dispatch again, set the value to `suspended`. Do not roll back to a build

@@ -31,7 +31,7 @@
  */
 import { withImportSlot, type ImportOwner } from './import-admission.js'
 import { ConvertError } from './errors.js'
-import { ACCOUNT_BASE, alertPool } from './pool-guard.js'
+import { alertPool, isAccountBase } from './pool-guard.js'
 import { rateLimit } from './ratelimit.js'
 import { UPSTREAM_CANCELLED } from './server-events.js'
 import { cursorAt, decodeTimelineCursor, snowflakeAt, snowflakeTime } from './fx-cursor.js'
@@ -43,7 +43,7 @@ export const IMPORT_DEFAULT_CONCURRENCY = 16
 /** Per upstream base; a pool of N bases allows N times as many chains in flight. */
 export const IMPORT_MAX_CONCURRENCY_PER_BASE = 32
 export const IMPORT_MAX_CONCURRENCY = IMPORT_MAX_CONCURRENCY_PER_BASE * FX_BASES.length
-const guarded = FX_BASES.includes(ACCOUNT_BASE)
+const guarded = FX_BASES.some(isAccountBase)
 
 /** Posts a window should hold: about one upstream page. Benchmarked (bench/RESULTS.md): 30 beat 60/120/240 on throughput at equal completeness, for ~30% more upstream requests. */
 const WINDOW_TARGET_POSTS = 30

@@ -1,7 +1,7 @@
 import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
 import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
-import { ACCOUNT_BASE, admitPoolRequest, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { admitPoolRequest, finishPoolRequest, isAccountBase, reportPoolFailure } from './pool-guard.js'
 import { waitUntil } from '@vercel/functions'
 
 /**
@@ -316,20 +316,20 @@ function fxFetchJson<T>(
   timeoutMs = FX_FETCH_TIMEOUT_MS,
   bulk = false,
 ): Promise<T> {
-  const result = readFxJson<T>(path, signal, base, cooldownMap, timeoutMs, bulk)
+  const guarded = isAccountBase(base)
+  const result = readFxJson<T>(path, signal, base, cooldownMap, timeoutMs, bulk, guarded)
   // Register before admission resolves so a disconnect cannot strand a ticket.
-  if (base === ACCOUNT_BASE && process.env.XMD_WORKER === '1') waitUntil(result.catch(() => {}))
+  if (guarded && process.env.XMD_WORKER === '1') waitUntil(result.catch(() => {}))
   return result
 }
 
 async function readFxJson<T>(
   path: string, signal: AbortSignal | undefined, base: string,
-  cooldownMap: Map<string, number>, timeoutMs: number, bulk: boolean,
+  cooldownMap: Map<string, number>, timeoutMs: number, bulk: boolean, guarded: boolean,
 ): Promise<T> {
   let response: Response
   const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
   if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
-  const guarded = base === ACCOUNT_BASE
   const search = path.startsWith('2/search?')
   signal?.throwIfAborted()
   const ticket = guarded && await admitPoolRequest('fx', bulk, ms => abortableDelay(ms, signal))
