@@ -1,6 +1,6 @@
 import type { CacheStatus } from './cache.js'
 import { cacheControlHeader, vercelCacheControlHeader } from './cache.js'
-import { ConvertError, SharedSearchCapacityError } from './errors.js'
+import { ConvertError, SearchAdmissionError, SharedSearchCapacityError } from './errors.js'
 import { kv } from './kv.js'
 import { SEARCH_IP, SEARCH_KEY, searchIpKey, searchKeyKey } from './quotas.js'
 import { rateLimit } from './ratelimit.js'
@@ -515,7 +515,7 @@ async function browseUncached(input: BrowseInput, resource: BrowseResource, page
         return { resource, posts: list.results, query: typed, feed, page, limit: provider.limit, nextCursor: tagCursor(provider.source, list.next), warnings: list.warnings, source: provider.source }
       } catch (error) {
         if (error === stalled || !(error instanceof ConvertError && error.code === 'search_unavailable')) throw error
-        if (provider.source === 'fxtwitter' && error !== fxNoTimeline) await tripSearchBreaker()
+        if (provider.source === 'fxtwitter' && error !== fxNoTimeline && !(error instanceof SearchAdmissionError)) await tripSearchBreaker()
         outage = error
       }
     }

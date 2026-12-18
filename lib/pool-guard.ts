@@ -26,9 +26,10 @@ let nextEmergencyAlert = 0
 let pendingSuspension: string | undefined
 
 export async function poolHeld(): Promise<boolean> {
-  if (preview() || pendingSuspension) return true
+  if (preview()) return true
   try {
     if (redisConfig()) return (await checkPoolHealth()) !== 'reviewed'
+    if (pendingSuspension) return true
     return process.env.VERCEL_ENV === 'production' || Boolean(await kv().get(hold))
   } catch { return true }
 }
@@ -101,6 +102,10 @@ async function notifyPending(state: string) {
 export async function checkPoolHealth() {
   const config = redisConfig()
   if (!config || preview()) return 'closed'
+  if (pendingSuspension) {
+    await finishPoolRequest(pendingSuspension, true)
+    if (pendingSuspension) return 'closed'
+  }
   const [reply] = await redisPipeline<string>(config, [['EVAL', `${HEALTH} return state`, 2, hold, outstanding, Date.now()]])
   if (reply?.error || !reply?.result) throw new Error('Pool health unavailable')
   await notifyPending(reply.result)
@@ -175,7 +180,7 @@ export async function admitPoolRequest(source: Source, bulk = false, wait?: (ms:
   try {
     if (pendingSuspension) {
       await finishPoolRequest(pendingSuspension, true)
-      return false
+      if (pendingSuspension) return false
     }
     if (config) {
       const { bucket } = clock

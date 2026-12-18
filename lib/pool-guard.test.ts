@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { resetKv } from './kv.js'
-import { ACCOUNT_BASE, admitPoolRequest, checkPoolHealth, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { ACCOUNT_BASE, admitPoolRequest, checkPoolHealth, finishPoolRequest, poolHeld, reportPoolFailure } from './pool-guard.js'
+import { SearchAdmissionError } from './errors.js'
 import { resetRateLimits } from './ratelimit.js'
 
 const standby = 'https://standby.example'
@@ -123,8 +124,38 @@ test('an unreachable alert counter still permits one emergency suspension alert 
   await finishPoolRequest('search:second', true)
   expect(await admitPoolRequest('fx')).toBe(false)
   expect(sent).toHaveBeenCalledTimes(1)
-  vi.stubGlobal('fetch', async () => Response.json([{ result: 0 }]))
-  expect(await admitPoolRequest('fx')).toBe(false)
+  expect(await poolHeld()).toBe(true)
+  // Operator drained the old dispatches and approved the pool during recovery.
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json([{ result: 0 }]))
+    .mockResolvedValueOnce(Response.json([{ result: 'reviewed' }]))
+    .mockResolvedValueOnce(Response.json([{ result: 1 }])))
+  expect(await poolHeld()).toBe(false)
+  expect(await admitPoolRequest('fx')).toMatch(/^fx:/)
+})
+
+test('a closed pool preserves the search admission error without an upstream request', async () => {
+  const { searchFxStatuses } = await import('./fxtwitter.js')
+  vi.stubEnv('VERCEL_ENV', 'preview')
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(searchFxStatuses('test', 'latest')).rejects.toBeInstanceOf(SearchAdmissionError)
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+test('a profile cooldown refuses search locally without reporting a search outage', async () => {
+  const { searchFxStatuses, fetchFxProfile, resetFxPool } = await import('./fxtwitter.js')
+  const fetcher = vi.fn(async () => new Response(null, { status: 429, headers: { 'Retry-After': '23' } }))
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    await expect(fetchFxProfile('test', undefined, false)).rejects.toMatchObject({ status: 503 })
+    const search = searchFxStatuses('test', 'latest')
+    await expect(search).rejects.toBeInstanceOf(SearchAdmissionError)
+    await expect(search).rejects.toMatchObject({ retryAfter: 23 })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  } finally {
+    resetFxPool()
+  }
 })
 
 test('search throttling leaves profiles available', async () => {

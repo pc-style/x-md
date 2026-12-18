@@ -1,5 +1,5 @@
 import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
-import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
+import { ConvertError, ParentContextThrottleError, SearchAdmissionError, noteProviderNotFound } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
 import { admitPoolRequest, finishPoolRequest, isAccountBase, reportPoolFailure } from './pool-guard.js'
 import { waitUntil } from '@vercel/functions'
@@ -328,13 +328,15 @@ async function readFxJson<T>(
   cooldownMap: Map<string, number>, timeoutMs: number, bulk: boolean, guarded: boolean,
 ): Promise<T> {
   let response: Response
-  const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
-  if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
   const search = path.startsWith('2/search?')
+  const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
+  if (remaining > 0 && search) throw new SearchAdmissionError(remaining)
+  if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
   signal?.throwIfAborted()
   const ticket = guarded && await admitPoolRequest('fx', bulk, ms => abortableDelay(ms, signal))
   if (guarded && !ticket) {
     signal?.throwIfAborted()
+    if (search) throw new SearchAdmissionError(60)
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', 60)
   }
   const timeout = AbortSignal.timeout(timeoutMs)
@@ -692,6 +694,7 @@ export async function searchFxStatuses(
   try {
     data = await fxFetchJson<Partial<FxListResponse<FxTweet>>>(`2/search?${query}`)
   } catch (error) {
+    if (error instanceof SearchAdmissionError) throw error
     // FxTwitter answers `{code:404, results:[]}` when X's SearchTimeline gives it no
     // timeline at all. That can be its own session failure (FxEmbed#2303), but a
     // caller can provoke it too, so it comes back as an empty page and the caller
