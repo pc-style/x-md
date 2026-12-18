@@ -27,6 +27,38 @@ legacy cache write). The edge uses the origin's `s-maxage` as the entry's
 production cache version at rollout avoids reusing legacy entries, at the
 cost of cold misses.
 
+## Account recovery (owner only)
+
+Check `held` on authenticated `GET /api/admin/pool` before trusting session
+counts. Production starts closed even on an empty Redis database. Preview and
+staging cannot use the shared accounts. Independent standby reads still work.
+Each dispatch records a ticket before contacting the provider. If a completion
+write is lost, the next admission or health check after 20 seconds closes the
+pool. A hold blocks new admissions. Requests admitted before the hold can
+still start or finish. The production Worker checks every five minutes and
+retries undelivered suspension and unconfirmed-ticket alerts only.
+
+A direct search 429 does not establish whether the limit is session-specific.
+Both backends pause direct search for 60 seconds rather than immediately
+retrying on another account. The affected session cools for 15 minutes.
+This temporary pause leaves profile reads available.
+
+1. Confirm the provider has restored access. Keep suspended credentials out of
+   service. Review the private Worker's startup quarantine and verify that no
+   direct caller can bypass shared admission. Verify both production backends
+   use the same Redis database. Never copy production credentials to staging.
+2. After operator approval, deploy the reviewed Worker and session configuration
+   while the shared hold remains in place. Leave individual suspension markers
+   intact. They follow credentials, not display names.
+3. Drain in-flight requests and background reports on both backends while held.
+   Approval clears the account hold only. Source cooldowns, including late
+   failure reports, still apply even when `held` is false. Let them expire
+   before verifying access. In one Redis transaction, delete
+   `xmd:account-pool:v1:outstanding` and set `xmd:account-pool:v1:hold` to
+   `reviewed`. Verify `held: false` and a single authorized read. To stop
+   dispatch again, set the value to `suspended`. Do not roll back to a build
+   without the guard while suspended credentials remain configured.
+
 ## Deploying (owner only)
 
 1. Run `bun install --frozen-lockfile`, `bun run test` and `bun run build` at

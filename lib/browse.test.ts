@@ -51,7 +51,7 @@ import { browse, browseResponse, isOriginalPost, resetSearchBreaker } from './br
 import { decodeTimelineCursor, snowflakeTime } from './fx-cursor.js'
 import { waitUntil } from '@vercel/functions'
 import { buildCacheKey, vercelCacheControlHeader, withCache } from './cache.js'
-import { ConvertError, SharedSearchCapacityError } from './errors.js'
+import { ConvertError, SearchAdmissionError, SharedSearchCapacityError } from './errors.js'
 import { firecrawlSearchConfigured, searchFirecrawlStatuses } from './firecrawl.js'
 import { rateLimit } from './ratelimit.js'
 import { searchXStatuses, searchXUsers, xsearchConfigured } from './xsearch.js'
@@ -371,6 +371,15 @@ describe('search provider chain', () => {
     await browse({ resource: 'search', q: 'e', nocache: true })
     expect([...kvStore.keys()]).toEqual([])
     clock.mockRestore()
+  })
+
+  test('a refused probe falls back without suppressing the next healthy search', async () => {
+    vi.mocked(searchFxStatuses).mockRejectedValueOnce(new SearchAdmissionError(60)).mockResolvedValueOnce({ results: [live] })
+    vi.mocked(searchXStatuses).mockResolvedValue({ results: [live] })
+    const request = { resource: 'search', q: 'hello', nocache: true } as const
+    expect((await browse(request)).source).toBe('xsearch')
+    expect(kvStore.has('search:fxtwitter:breaker')).toBe(false)
+    expect((await browse(request)).source).toBe('fxtwitter')
   })
 
   test('an FxTwitter outage opens the shared breaker', async () => {

@@ -9,6 +9,7 @@ import { providerFetch, trackRateLimit } from './server-events.js'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { waitUntil } from '@vercel/functions'
 import type { Profile, Scraper, Tweet } from '@the-convocation/twitter-scraper'
 
 let twitterScraperModule: Promise<typeof import('@the-convocation/twitter-scraper')> | undefined
@@ -20,6 +21,7 @@ import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import type { FxAuthor, FxListResponse, FxTweet } from './fxtwitter.js'
 import { kv } from './kv.js'
 import { poolSnapshot, resetPool, type PoolSnapshot } from './pool.js'
+import { admitPoolRequest, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
 import { ACCOUNT_IP, ACCOUNT_KEY_NAME, ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
 import { rateLimit, refundRateLimit, windowClock } from './ratelimit.js'
 
@@ -33,6 +35,7 @@ interface SessionState {
   session: XSession
   scraper?: Scraper
   healthKey: string
+  suspended: boolean
   auth: number
   rate_limit: number
   transient: number
@@ -98,7 +101,7 @@ export function loadXSessions(): XSession[] {
 function newState(session: XSession): SessionState {
   // A replacement credential must not inherit the old one's auth rejection.
   const fingerprint = createHash('sha256').update(`${session.authToken}:${session.ct0}`).digest('hex')
-  return { session, healthKey: `xsearch:health:${fingerprint}`, auth: 0, rate_limit: 0, transient: 0 }
+  return { session, healthKey: `xsearch:health:${fingerprint}`, suspended: false, auth: 0, rate_limit: 0, transient: 0 }
 }
 
 function sessionStates(): SessionState[] {
@@ -116,15 +119,32 @@ export function xsearchConfigured(): boolean {
   return sessionStates().length > 0
 }
 
+function isSuspension(data: unknown): boolean {
+  // ApiError.fromResponse returns text when the JSON content type is missing.
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data) } catch { return false }
+  }
+  const errors = (data as { errors?: unknown })?.errors
+  return Array.isArray(errors) && errors.some(error => error?.code === 64 || error?.code === '64')
+}
+
 async function scraperFor(state: SessionState): Promise<Scraper> {
   if (state.scraper) return state.scraper
-  const { Scraper, ErrorRateLimitStrategy } = await twitterScraper()
+  const { Scraper, ErrorRateLimitStrategy, ApiError } = await twitterScraper()
   const scraper = new Scraper({
     rateLimitStrategy: new ErrorRateLimitStrategy(),
-    fetch: (input, init) => {
+    fetch: async (input, init) => {
       const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
-      return providerFetch('xsearch', input, { ...init, signal })
+      const response = await providerFetch('xsearch', input, { ...init, signal })
+      // The scraper drops GraphQL errors on HTTP 200. Check before it parses
+      // an empty timeline, and give it the same JSON without a second parse.
+      if (response.ok) {
+        const data = await response.json()
+        if (isSuspension(data)) throw new ApiError(response, data)
+        response.json = async () => data
+      }
+      return response
     },
   })
   await scraper.setCookies([
@@ -175,20 +195,23 @@ export function tweetToFx(tweet: Tweet): FxTweet {
   }
 }
 
-type Failure = { kind: keyof typeof cooldowns | 'request' | 'rejected'; detail: string }
+type Failure = keyof typeof cooldowns | 'suspended' | 'request' | 'rejected'
 
 export async function syncSearchHealth(): Promise<void> {
   // Separate keys prevent a late transient failure shortening an auth cooldown.
   const kinds = Object.keys(cooldowns) as (keyof typeof cooldowns)[]
   const sessions = sessionStates()
-  const keys = sessions.flatMap(state => kinds.map(kind => `${state.healthKey}:${kind}`))
+  const keys = sessions.flatMap(state => [...kinds, 'suspended'].map(kind => `${state.healthKey}:${kind}`))
   if (!keys.length) return
   try {
     const deadlines = await kv().mget(keys)
     let index = 0
-    for (const state of sessions) for (const kind of kinds) {
-      const deadline = Number(deadlines[index++])
-      if (deadline > state[kind]) state[kind] = deadline
+    for (const state of sessions) {
+      for (const kind of kinds) {
+        const deadline = Number(deadlines[index++])
+        if (deadline > state[kind]) state[kind] = deadline
+      }
+      if (deadlines[index++] === '1') state.suspended = true
     }
   } catch {
     console.warn('[xsearch] shared health unavailable, using local cooldowns')
@@ -196,30 +219,28 @@ export async function syncSearchHealth(): Promise<void> {
 }
 
 function readyAt(state: SessionState): number {
-  return Math.max(state.auth, state.rate_limit, state.transient)
+  return state.suspended ? Infinity : Math.max(state.auth, state.rate_limit, state.transient)
 }
 
 async function classify(error: unknown): Promise<Failure> {
   const { AuthenticationError, ApiError } = await twitterScraper()
-  if (error instanceof AuthenticationError) return { kind: 'auth', detail: error.message }
+  if (error instanceof AuthenticationError) return 'auth'
   if (error instanceof ApiError) {
+    if (isSuspension(error.data)) return 'suspended'
     const status = error.response.status
-    if (status === 429) return { kind: 'rate_limit', detail: `HTTP 429` }
-    if (status === 401 || status === 403) return { kind: 'auth', detail: `HTTP ${status}` }
+    if (status === 429) return 'rate_limit'
+    if (status === 401 || status === 403) return 'auth'
     // Only an oversized query is certainly the caller's. X also answers 400 or 422
     // when its GraphQL contract shifts under the scraper, which is an outage.
-    if (status === 414) return { kind: 'request', detail: `HTTP ${status}` }
-    if (status === 400 || status === 422) return { kind: 'rejected', detail: `HTTP ${status}` }
-    return { kind: 'transient', detail: `HTTP ${status}` }
+    if (status === 414) return 'request'
+    if (status === 400 || status === 422) return 'rejected'
+    return 'transient'
   }
-  const message = String(error)
-  if (/rate limit/i.test(message)) return { kind: 'rate_limit', detail: message.slice(0, 120) }
-  return { kind: 'transient', detail: message.slice(0, 120) }
+  return /rate limit/i.test(String(error)) ? 'rate_limit' : 'transient'
 }
 
 /**
- * Search X with the healthiest own account. Tries each available session at
- * most once; a rate limit or auth failure takes that session out of rotation.
+ * Search X with at most one failover. A suspension stops the search immediately.
  */
 export function searchXStatuses(queryText: string, feed: string, cursor?: string, count = 20, caller?: SearchCaller | string): Promise<FxListResponse<FxTweet>> {
   return withSearchSession(async (scraper) => {
@@ -250,7 +271,7 @@ export function searchXUsers(queryText: string, cursor?: string, count = 20, cal
 
 /** Exclude rejected credentials from the pool until they can be rechecked. */
 function activeAccountCount(): number {
-  return sessionStates().filter((state) => state.auth <= Date.now()).length
+  return sessionStates().filter((state) => !state.suspended && state.auth <= Date.now()).length
 }
 
 /** Accounts ready right now (not disabled and not cooling down). */
@@ -301,8 +322,8 @@ async function publicCapNow(): Promise<{ limit: number; retryAfter?: number } | 
       if (released < held) return { limit, retryAfter: Math.ceil(needed * minutes / held) * 60 - elapsedSec }
     }
     return { limit: publicCap }
-  } catch (error) {
-    console.warn(`[xsearch] pool snapshot failed, using full capacity for public: ${String(error).slice(0, 120)}`)
+  } catch {
+    console.warn('[xsearch] pool snapshot failed, using full capacity for public')
     return { limit: poolCapacityPer15m() }
   }
 }
@@ -332,7 +353,14 @@ export function searchRateModel(): {
   }
 }
 
-async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
+function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
+  const result = runSearch(search, caller)
+  // Keep ticket settlement alive if the client disconnects during admission or fetch.
+  if (process.env.XMD_WORKER === '1') waitUntil(result.catch(() => {}))
+  return result
+}
+
+async function runSearch<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
   await syncSearchHealth()
   const now = Date.now()
   const candidates = sessionStates()
@@ -381,38 +409,72 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
     charges.push([accountKeyKey(caller.id), fair.bucket])
   }
 
-  let attempted = false
+  let attempts = 0
   for (const state of candidates) {
+    if (attempts >= 2) break
     if (readyAt(state) > Date.now()) continue
-    const budget = await rateLimit(`xsearch:session:${state.session.id}`, BUDGET_PER_SESSION, ACCOUNT_WINDOW_SEC, true)
+    const sessionKey = `xsearch:session:${state.session.id}`
+    const budget = await rateLimit(sessionKey, BUDGET_PER_SESSION, ACCOUNT_WINDOW_SEC, true, true)
     if (!budget.allowed) {
-      console.warn(`[xsearch] session ${state.session.id} budget spent (${BUDGET_PER_SESSION}/${ACCOUNT_WINDOW_SEC}s), resets in ${budget.retryAfter}s`)
+      console.warn(`[xsearch] session budget spent (${BUDGET_PER_SESSION}/${ACCOUNT_WINDOW_SEC}s), resets in ${budget.retryAfter}s`)
       continue
     }
-    attempted = true
+    let dispatched = false
+    let ticket: string | false = false
     try {
       const scraper = await scraperFor(state)
+      ticket = await admitPoolRequest('search')
+      if (!ticket) break
+      if (readyAt(state) > Date.now()) continue
+      dispatched = true
+      attempts++
       return await search(scraper)
     } catch (error) {
-      const { kind, detail } = await classify(error)
+      const kind = await classify(error)
+      if (kind === 'suspended') {
+        const closing = ticket && finishPoolRequest(ticket, true)
+        ticket = false
+        for (const other of sessionStates()) {
+          if (other.healthKey !== state.healthKey) continue
+          other.suspended = true
+          other.scraper = undefined
+        }
+        await Promise.all([
+          closing,
+          kv().set(`${state.healthKey}:suspended`, '1').catch(() => {
+            console.warn('[xsearch] could not share session suspension')
+          }),
+        ])
+        break
+      }
       // A rejected query or cursor says nothing about the health of this session.
       if (kind === 'request') throw new ConvertError(400, 'The search provider rejected `q` or `cursor`. Check the query and restart without a cursor.', 'invalid_option')
       // Ambiguous: a bad cursor or an X-side change. Cooling sessions would let one
       // caller bench every account, so stop here and report the outage path.
       if (kind === 'rejected') {
-        console.warn(`[xsearch] session ${state.session.id} rejected: ${detail}`)
+        console.warn('[xsearch] search rejected')
         break
       }
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined
+      if (ticket) {
+        await finishPoolRequest(ticket)
+        ticket = false
+      }
       await kv().setDeadline(`${state.healthKey}:${kind}`, state[kind]).catch(() => {
         console.warn('[xsearch] could not share session cooldown')
       })
-      console.warn(`[xsearch] session ${state.session.id} ${kind}: ${detail}`)
+      if (kind === 'auth') await reportPoolFailure('search', 'auth')
+      if (kind === 'rate_limit') await reportPoolFailure('search', 'throttled')
+      if (kind === 'transient') await reportPoolFailure('search', 'unavailable')
+      console.warn(`[xsearch] session ${kind}`)
+    } finally {
+      if (ticket) await finishPoolRequest(ticket)
+      if (!dispatched) await refundRateLimit(sessionKey, ACCOUNT_WINDOW_SEC, budget.bucket)
     }
   }
   // Refund only if every session was skipped. Failed attempts still spend capacity.
-  if (!attempted) await Promise.all(charges.map(([key, bucket]) => refundRateLimit(key, ACCOUNT_WINDOW_SEC, bucket)))
+  if (!attempts) await Promise.all(charges.map(([key, bucket]) => refundRateLimit(key, ACCOUNT_WINDOW_SEC, bucket)))
   throw new ConvertError(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable')
 }

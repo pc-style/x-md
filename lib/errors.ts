@@ -42,6 +42,13 @@ export function noteProviderNotFound(error: unknown, previousFailures: readonly 
 /** Only the shared live pool is exhausted; the caller still has allowance. */
 export class SharedSearchCapacityError extends ConvertError {}
 
+/** Admission was denied before the search provider received a request. */
+export class SearchAdmissionError extends ConvertError {
+  constructor(retryAfter: number) {
+    super(503, 'X search is temporarily unavailable upstream. Retry shortly.', 'search_unavailable', retryAfter)
+  }
+}
+
 /** A known thread needs parent context, but the provider cannot supply it yet. */
 export class ParentContextThrottleError extends ConvertError {
   constructor(error: ConvertError) {

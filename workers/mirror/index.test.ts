@@ -54,6 +54,23 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+test('the production timer retries a missed alert without a client request', async () => {
+  vi.stubEnv('KV_REST_API_URL', 'https://redis.example')
+  vi.stubEnv('KV_REST_API_TOKEN', 'fixture')
+  await worker.scheduled({}, { ...env, VERCEL_ENV: 'preview' })
+  expect(send).not.toHaveBeenCalled()
+  send.mockResolvedValueOnce(Response.json([{ result: 'unconfirmed:fx:ticket' }]))
+    .mockResolvedValueOnce(Response.json([{ result: 1 }, { result: 1 }]))
+    .mockResolvedValueOnce(new Response())
+    .mockResolvedValueOnce(Response.json([{ result: 0 }]))
+  await worker.scheduled({}, env)
+  expect(send).toHaveBeenCalledTimes(4)
+  expect(send.mock.calls[2][0]).toBe('https://eu.i.posthog.com/batch/')
+  expect(send.mock.calls[2][1].body).toContain('AccountPool_unconfirmed')
+  expect(send.mock.calls[2][1].body).not.toContain('ticket')
+  expect(JSON.parse(send.mock.calls[3][1].body)[0].at(-1)).toBe('unconfirmed:fx:ticket')
+})
+
 test.each(['/og.png', '/og/docs/posts.png'])('serves the matching host’s social card for %s', async path => {
   for (const host of ['mdfromx.com', 'fast.mdfromx.com']) {
     env.ASSETS.fetch.mockResolvedValueOnce(new Response('image', { headers: { 'Content-Type': 'image/png' } }))

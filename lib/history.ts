@@ -598,7 +598,9 @@ async function importHistory(input: HistoryInput, snapshot?: HistoryIndex): Prom
         await walk('backfill', since, top, Math.min(5000, maxPosts + above))
       } catch (error) {
         const deadline = input.signal?.aborted && input.signal.reason === error && input.signal.reason?.name === 'TimeoutError'
-        if (!proven || !(deadline || (error instanceof ConvertError && error.status >= 500 && error.code !== 'import_busy'))) throw error
+        // A busy second walk must not discard a completed top-up. Preserve
+        // Retry-After when no fresh work has succeeded yet.
+        if (!proven || !(deadline || (error instanceof ConvertError && error.status >= 500 && (error.code !== 'import_busy' || walks.length)))) throw error
         capped = true
         warnings.push('page_missing')
         resumeAt = coveredSince ?? top

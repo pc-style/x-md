@@ -10,6 +10,22 @@ afterEach(() => {
   resetFxPool()
 })
 
+test('a malformed base cannot prevent startup or failover to a healthy base', async () => {
+  vi.resetModules()
+  vi.stubEnv('FXTWITTER_BASE_URL', 'bad base,https://second.example')
+  try {
+    await import('./import.js')
+    const fx = await import('./fxtwitter.js')
+    vi.stubGlobal('fetch', async (url: string) => {
+      expect(new URL(url).hostname).toBe('second.example')
+      return Response.json({ user: { screen_name: 'ada' } })
+    })
+    await expect(fx.fetchFxProfile('ada')).resolves.toMatchObject({ screen_name: 'ada' })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 test('an explicit suspension wins before the slower connection lookup returns stale data', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => {

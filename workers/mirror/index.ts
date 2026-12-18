@@ -1,5 +1,6 @@
 import { domainFile, domainText, PARALLEL_HOST, PARALLEL_HOSTS } from '../../lib/domain-pages.js'
 import { markdownConversionEvent, sendServerEvents } from '../../lib/server-events.js'
+import { checkPoolHealth } from '../../lib/pool-guard.js'
 import { apiRoute } from './routes.js'
 import { cacheCopy, edgeKey } from './edge-cache.js'
 import { CONVERSION_SURFACE_HEADER, conversionSurface } from '../../lib/conversion-surface.js'
@@ -122,6 +123,9 @@ export function createWorker(loadOrigin: () => Promise<Origin> = () => import(or
   }
 
   return {
+    async scheduled(_event: unknown, env: Bindings) {
+      if (env.VERCEL_ENV === 'production') await checkPoolHealth()
+    },
     async fetch(request: Request, env: Bindings, ctx: Context): Promise<Response> {
       const production = env.VERCEL_ENV === 'production'
       const url = new URL(request.url)

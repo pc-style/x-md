@@ -7,6 +7,7 @@ import { IMPORT_KEY } from './quotas.js'
 import { createApiKey, deleteApiKey, listApiKeys, toView, updateApiKey, type ApiKeyRecord } from './apikeys.js'
 import { kvDurable } from './kv.js'
 import { resetPool, setPoolSettings } from './pool.js'
+import { poolHeld } from './pool-guard.js'
 import { defaultKeyLimitPer15m, searchPoolSnapshot, searchRateModel, syncSearchHealth } from './xsearch.js'
 
 /** A failed operation, for the transport to send as problem details. `code` names an ERROR_CATALOG entry. */
@@ -98,12 +99,13 @@ export async function handlePoolApi(method = 'GET', body: unknown = {}): Promise
   resetPool() // admin wants a live view, not the few-second cache
   await syncSearchHealth()
   const model = searchRateModel()
-  const [keys, share] = await Promise.all([listApiKeys(), searchPoolSnapshot()])
+  const [keys, share, held] = await Promise.all([listApiKeys(), searchPoolSnapshot(), poolHeld()])
   const active = keys.filter((k) => !k.disabled)
   return {
     status: 200,
     body: {
       ...model,
+      held,
       durableStore: kvDurable(),
       keyCount: keys.length,
       activeKeyCount: active.length,
