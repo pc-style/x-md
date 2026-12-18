@@ -32,6 +32,10 @@ cost of cold misses.
 Check `held` on authenticated `GET /api/admin/pool` before trusting session
 counts. Production starts closed even on an empty Redis database. Preview and
 staging cannot use the shared accounts. Independent standby reads still work.
+Each dispatch records a ticket before contacting the provider. If a completion
+write is lost, the next admission or health check after 20 seconds closes the
+pool. This grace period allows concurrent calls to finish. The production Worker
+also checks every five minutes and retries undelivered alerts without traffic.
 
 1. Confirm the provider has restored access. Keep suspended credentials out of
    service. Review the private Worker's startup quarantine and verify that no
@@ -40,8 +44,9 @@ staging cannot use the shared accounts. Independent standby reads still work.
 2. After operator approval, deploy the reviewed Worker and session configuration
    while the shared hold remains in place. Leave individual suspension markers
    intact. They follow credentials, not display names.
-3. Only after those checks, set `xmd:account-pool:v1:hold` to `reviewed` in the
-   production store. Verify `held: false` and a single authorized read. To stop
+3. Drain in-flight requests while held. In one Redis transaction, delete
+   `xmd:account-pool:v1:outstanding` and set `xmd:account-pool:v1:hold` to
+   `reviewed`. Verify `held: false` and a single authorized read. To stop
    dispatch again, set the value to `suspended`. Do not roll back to a build
    without the guard while suspended credentials remain configured.
 

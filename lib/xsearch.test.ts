@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 const scraperOptions = vi.fn()
 const fetchSearchTweets = vi.fn()
 const fetchSearchProfiles = vi.fn()
-vi.mock('./pool-guard.js', () => ({ admitPoolRequest: vi.fn(async () => true), reportPoolFailure: vi.fn() }))
+vi.mock('./pool-guard.js', () => ({ admitPoolRequest: vi.fn(async () => 'search:fixture'), finishPoolRequest: vi.fn(), reportPoolFailure: vi.fn() }))
 vi.mock('@the-convocation/twitter-scraper', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@the-convocation/twitter-scraper')>()
   return {
@@ -16,7 +16,7 @@ import { ApiError, AuthenticationError, type Tweet } from '@the-convocation/twit
 import { createApiKey, touchApiKey } from './apikeys.js'
 import { resetKv } from './kv.js'
 import { resetPool } from './pool.js'
-import { admitPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { admitPoolRequest, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
 import { ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
 import { peekRateLimit, resetRateLimits } from './ratelimit.js'
 import { defaultKeyLimitPer15m, healthyAccountCount, poolCapacityPer15m, resetXSessions, searchPoolSnapshot, searchRateModel, searchXStatuses, searchXUsers, tweetToFx, xsearchConfigured } from './xsearch.js'
@@ -80,6 +80,7 @@ describe('searchXStatuses', () => {
     const first = await searchXStatuses('q', 'latest')
     expect(first.results[0]?.id).toBe('2')
     expect(fetchSearchTweets).toHaveBeenCalledTimes(2)
+    expect(finishPoolRequest).toHaveBeenCalledBefore(reportPoolFailure)
 
     // a is cooling; b now fails auth -> nothing left -> 503
     fetchSearchTweets.mockReset().mockRejectedValue(new AuthenticationError('bad'))
@@ -100,7 +101,7 @@ describe('searchXStatuses', () => {
       await expect(searchXStatuses('q', 'latest', undefined, 20, 'ip')).rejects.toMatchObject({ status: 503, code: 'search_unavailable' })
       expect(fetcher).toHaveBeenCalledTimes(1)
       expect(scraperOptions).toHaveBeenCalledTimes(1)
-      expect(reportPoolFailure).toHaveBeenCalledExactlyOnceWith('search', 'suspended')
+      expect(finishPoolRequest).toHaveBeenCalledExactlyOnceWith('search:fixture', true)
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/sensitive detail|private=value|tokA|tokB/)
       expect(searchRateModel()).toMatchObject({ activeAccounts: 1, healthyAccounts: 1, poolPer15m: 40 })
       const counters = [accountIpKey('ip'), ACCOUNT_PUBLIC_COUNTER, 'xsearch:session:a', 'xsearch:session:b']
@@ -112,7 +113,7 @@ describe('searchXStatuses', () => {
       await expect(searchXUsers('q', undefined, 20, { kind: 'key', id: 'k', limit: 1 })).rejects.toMatchObject({ status: 503 })
       expect((await peekRateLimit([accountKeyKey('k')], ACCOUNT_WINDOW_SEC)).current).toEqual([0])
       expect(fetchSearchProfiles).not.toHaveBeenCalled()
-      expect(reportPoolFailure).toHaveBeenCalledTimes(1)
+      expect(finishPoolRequest).toHaveBeenCalledTimes(1)
       resetXSessions([{ ...suspended, authToken: 'replacement' }])
       scraperOptions.mockImplementationOnce(options => new Scraper(options))
       const instructions = [{ type: 'TimelineReplaceEntry', entry: { content: { cursorType: 'Bottom', value: 'next' } } }]
@@ -147,7 +148,7 @@ describe('searchXStatuses', () => {
     expect(healthyAccountCount()).toBe(2)
     expect((await peekRateLimit(counters, ACCOUNT_WINDOW_SEC)).current).toEqual([0, 0, 0, 0])
 
-    vi.mocked(admitPoolRequest).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    vi.mocked(admitPoolRequest).mockResolvedValueOnce('search:fixture').mockResolvedValueOnce(false)
     fetchSearchTweets.mockRejectedValueOnce(new AuthenticationError('bad'))
     await expect(search()).rejects.toMatchObject({ status: 503 })
     expect(admitPoolRequest).toHaveBeenCalledTimes(3)

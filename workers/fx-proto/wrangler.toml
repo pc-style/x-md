@@ -6,9 +6,7 @@ compatibility_date = "2026-04-11"
 compatibility_flags = ["nodejs_compat"]
 send_metrics = false
 
-# A Worker cannot fetch another Worker on the same account by its workers.dev URL,
-# so calls to the fork's host go through this binding (see index.ts).
-services = [{ binding = "FX", service = "xmd-fx" }]
-
+# The prototype must not bind production accounts. Like staging, it starts closed.
 [vars]
+XMD_WORKER = "1"
 FXTWITTER_BASE_URL = "https://xmd-fx.pcstyle.workers.dev"

@@ -37,6 +37,9 @@ workers_dev = false
 preview_urls = false
 services = [{ binding = "FX", service = "xmd-fx", environment = "production" }]
 
+[env.production.triggers]
+crons = ["*/5 * * * *"]
+
 [env.production.vars]
 VERCEL_ENV = "production"
 XMD_WORKER = "1"

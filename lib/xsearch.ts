@@ -9,6 +9,7 @@ import { providerFetch, trackRateLimit } from './server-events.js'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { waitUntil } from '@vercel/functions'
 import type { Profile, Scraper, Tweet } from '@the-convocation/twitter-scraper'
 
 let twitterScraperModule: Promise<typeof import('@the-convocation/twitter-scraper')> | undefined
@@ -20,7 +21,7 @@ import { ConvertError, SharedSearchCapacityError } from './errors.js'
 import type { FxAuthor, FxListResponse, FxTweet } from './fxtwitter.js'
 import { kv } from './kv.js'
 import { poolSnapshot, resetPool, type PoolSnapshot } from './pool.js'
-import { admitPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { admitPoolRequest, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
 import { ACCOUNT_IP, ACCOUNT_KEY_NAME, ACCOUNT_PUBLIC_COUNTER, ACCOUNT_WINDOW_SEC, accountIpKey, accountKeyKey } from './quotas.js'
 import { rateLimit, refundRateLimit, windowClock } from './ratelimit.js'
 
@@ -352,7 +353,14 @@ export function searchRateModel(): {
   }
 }
 
-async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
+function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
+  const result = runSearch(search, caller)
+  // Keep ticket settlement alive if the client disconnects during admission or fetch.
+  if (process.env.XMD_WORKER === '1') waitUntil(result.catch(() => {}))
+  return result
+}
+
+async function runSearch<T>(search: (scraper: Scraper) => Promise<T>, caller?: SearchCaller): Promise<T> {
   await syncSearchHealth()
   const now = Date.now()
   const candidates = sessionStates()
@@ -412,9 +420,11 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       continue
     }
     let dispatched = false
+    let ticket: string | false = false
     try {
       const scraper = await scraperFor(state)
-      if (!await admitPoolRequest('search')) break
+      ticket = await admitPoolRequest('search')
+      if (!ticket) break
       if (readyAt(state) > Date.now()) continue
       dispatched = true
       attempts++
@@ -422,14 +432,15 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
     } catch (error) {
       const kind = await classify(error)
       if (kind === 'suspended') {
-        if (state.suspended) break
+        const closing = ticket && finishPoolRequest(ticket, true)
+        ticket = false
         for (const other of sessionStates()) {
           if (other.healthKey !== state.healthKey) continue
           other.suspended = true
           other.scraper = undefined
         }
         await Promise.all([
-          reportPoolFailure('search', 'suspended'),
+          closing,
           kv().set(`${state.healthKey}:suspended`, '1').catch(() => {
             console.warn('[xsearch] could not share session suspension')
           }),
@@ -447,6 +458,10 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       const ttl = cooldowns[kind]
       state[kind] = Date.now() + ttl
       if (kind === 'auth') state.scraper = undefined
+      if (ticket) {
+        await finishPoolRequest(ticket)
+        ticket = false
+      }
       await kv().setDeadline(`${state.healthKey}:${kind}`, state[kind]).catch(() => {
         console.warn('[xsearch] could not share session cooldown')
       })
@@ -455,6 +470,7 @@ async function withSearchSession<T>(search: (scraper: Scraper) => Promise<T>, ca
       if (kind === 'transient') await reportPoolFailure('search', 'unavailable')
       console.warn(`[xsearch] session ${kind}`)
     } finally {
+      if (ticket) await finishPoolRequest(ticket)
       if (!dispatched) await refundRateLimit(sessionKey, ACCOUNT_WINDOW_SEC, budget.bucket)
     }
   }

@@ -1,7 +1,8 @@
 import { providerFetch, reportProviderResponse, trackUpstream, UPSTREAM_CANCELLED } from './server-events.js'
 import { ConvertError, ParentContextThrottleError, noteProviderNotFound } from './errors.js'
 import { matchesStatus } from './post-completeness.js'
-import { ACCOUNT_BASE, admitPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { ACCOUNT_BASE, admitPoolRequest, finishPoolRequest, reportPoolFailure } from './pool-guard.js'
+import { waitUntil } from '@vercel/functions'
 
 /**
  * Upstream pool. `FXTWITTER_BASE_URL` is one base URL or a comma-separated
@@ -307,7 +308,7 @@ class FxResponseError extends ConvertError {
 
 const FX_FETCH_TIMEOUT_MS = 12_000
 
-async function fxFetchJson<T>(
+function fxFetchJson<T>(
   path: string,
   signal?: AbortSignal,
   base = pickFxBase(),
@@ -315,27 +316,41 @@ async function fxFetchJson<T>(
   timeoutMs = FX_FETCH_TIMEOUT_MS,
   bulk = false,
 ): Promise<T> {
+  const result = readFxJson<T>(path, signal, base, cooldownMap, timeoutMs, bulk)
+  // Register before admission resolves so a disconnect cannot strand a ticket.
+  if (base === ACCOUNT_BASE && process.env.XMD_WORKER === '1') waitUntil(result.catch(() => {}))
+  return result
+}
+
+async function readFxJson<T>(
+  path: string, signal: AbortSignal | undefined, base: string,
+  cooldownMap: Map<string, number>, timeoutMs: number, bulk: boolean,
+): Promise<T> {
   let response: Response
   const remaining = Math.ceil((Math.max(coolUntil.get(base) ?? 0, cooldownMap.get(base) ?? 0) - Date.now()) / 1000)
   if (remaining > 0) throw new ConvertError(503, 'The data source is cooling down. Retry after the indicated delay.', 'upstream_rate_limited', remaining)
   const guarded = base === ACCOUNT_BASE
   const search = path.startsWith('2/search?')
-  if (guarded && !await admitPoolRequest('fx', bulk, ms => abortableDelay(ms, signal))) {
+  signal?.throwIfAborted()
+  const ticket = guarded && await admitPoolRequest('fx', bulk, ms => abortableDelay(ms, signal))
+  if (guarded && !ticket) {
+    signal?.throwIfAborted()
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', 60)
   }
-  signal?.throwIfAborted()
   const timeout = AbortSignal.timeout(timeoutMs)
   try {
+    signal?.throwIfAborted()
     response = await providerFetch('fxtwitter', `${base}/${path}`, {
       headers: { Accept: 'application/json', 'User-Agent': UA },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
   } catch (error) {
+    if (ticket) waitUntil(finishPoolRequest(ticket))
     if (signal?.aborted) throw signal.reason ?? error
     // A shortened caller timeout caps one conversion's slice without proving the
     // base is broken, so only the full upstream timeout cools down the pool.
     const tightenedTimeout = timeoutMs < FX_FETCH_TIMEOUT_MS && timeout.aborted
-    if (guarded && !tightenedTimeout && !search) await reportPoolFailure('fx', 'unavailable')
+    if (guarded && !tightenedTimeout && !search) waitUntil(reportPoolFailure('fx', 'unavailable'))
     // A base that cannot be reached or times out sits out like one answering 5xx,
     // so the rest of the pool stops sending it traffic.
     if (!tightenedTimeout && (FX_BASES.length > 1 || base === browseFallback)) {
@@ -346,10 +361,11 @@ async function fxFetchJson<T>(
 
   // This describes the credential used by the Worker, never a suspended
   // profile being looked up. A normal profile 404 must not trip the pool.
-  if (guarded && response.headers.get('x-xmd-pool-suspended') === '1') {
-    await reportPoolFailure('fx', 'suspended')
+  if (ticket && response.headers.get('x-xmd-pool-suspended') === '1') {
+    await finishPoolRequest(ticket, true)
     throw new ConvertError(503, 'The data source is temporarily unavailable.', 'upstream_unavailable', 60)
   }
+  if (ticket) waitUntil(finishPoolRequest(ticket))
   if (response.status === 429) {
     const retryAfter = retryAfterSeconds(response.headers.get('retry-after')) ?? 5
     // Search has its own shared breaker in browse.ts.
