@@ -1025,8 +1025,8 @@ export async function fetchFxConversationReplies(
   rankingMode: FxReplyRanking = 'likes',
   limit = 10,
   signal?: AbortSignal,
-  /** Only the replies route retries; a conversion's optional reply sample stays one request. */
-  browse = false,
+  /** Browse can try another primary; conversions only retry on the standby while budget remains. */
+  retry: boolean | { standbyWithin: () => number } = false,
   /** Optional parallel enrichment isolates its 429 cooldown so it cannot poison mandatory thread/parent reads. */
   isolateCooldown = false,
 ): Promise<FxTweet[]> {
@@ -1043,8 +1043,11 @@ export async function fetchFxConversationReplies(
       break
     } catch (error) {
       // A deployment can report every conversation missing during a session outage.
-      if (!browse || signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
-      const other = asked.length === 1 ? pickFxBaseAvoiding(asked, browseFallback) : availableStandby(asked)
+      if (!retry || signal?.aborted || !(isBrowseFailure(error) || (error instanceof ConvertError && error.code === 'not_found'))) throw error
+      if (retry !== true && (!browseFallback || retry.standbyWithin() <= 0)) throw error
+      const other = retry === true && asked.length === 1
+        ? pickFxBaseAvoiding(asked, browseFallback)
+        : availableStandby(asked)
       if (!other) throw error
       base = other
     }
