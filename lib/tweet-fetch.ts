@@ -272,8 +272,13 @@ async function fetchStatusWithFallback(
         if (stepTimer) clearTimeout(stepTimer)
       }
       lastSource = provider
+      const syndicationFailed = lastError instanceof ConvertError && (
+        lastError.code === 'syndication_mismatched_post' ||
+        lastError.code === 'syndication_network' ||
+        (lastError.code === 'syndication_error' && lastError.status >= 500)
+      )
       if (provider === 'syndication' && alternateThread && !deadline.signal.aborted && deadline.remainingMs() > 0 &&
-        (best ? postGaps(best).length : lastError instanceof ConvertError && lastError.code?.endsWith('_mismatched_post'))) {
+        (best ? postGaps(best).length : syndicationFailed)) {
         const remainingAfter = attempts.length - index - 1
         const threadController = new AbortController()
         let threadTimer: ReturnType<typeof setTimeout> | undefined
@@ -292,7 +297,9 @@ async function fetchStatusWithFallback(
               ...(threadMs !== undefined ? { budgetMs: threadMs } : {}),
             })),
             threadSignal,
-          ).catch(() => undefined)
+          )
+        } catch (error) {
+          if (isHardNotFound(error)) throw error
         } finally {
           if (threadTimer) clearTimeout(threadTimer)
         }

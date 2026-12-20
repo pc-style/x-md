@@ -75,6 +75,65 @@ describe('FxTwitter post read retries', () => {
     }
   })
 
+  test.each([403, 503, 'network error'])('recovers a single post from the thread endpoint after syndication %s', async (failure) => {
+    vi.stubEnv('CONTEXT_DEV_API_KEY', '')
+    vi.stubEnv('FIRECRAWL_API_KEY', '')
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const { host, pathname } = new URL(input)
+      calls.push(`${host}${pathname}`)
+      if (host === 'cdn.syndication.twimg.com') {
+        if (typeof failure === 'string') throw new TypeError('fetch failed')
+        return Response.json({ error: 'Forbidden.' }, { status: failure })
+      }
+      if (pathname === '/2/thread/200') return Response.json({ thread: [parent, focal] })
+      return Response.json({}, { status: 403 })
+    }))
+
+    const result = await convert()
+
+    expect(result).toMatchObject({ source: 'fxtwitter', warnings: [], postCount: 1 })
+    expect(result.body).toContain('Focal post body')
+    expect(result.body).not.toContain('Parent post body')
+    expect(calls).toEqual(['primary.example/2/status/200', 'cdn.syndication.twimg.com/tweet-result', 'primary.example/2/thread/200'])
+  })
+
+  test('does not scrape a post the alternate thread endpoint reports as private', async () => {
+    vi.stubEnv('CONTEXT_DEV_API_KEY', 'ctxt_test_key')
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const { host, pathname } = new URL(input)
+      calls.push(host)
+      if (pathname === '/2/thread/200') return Response.json({ code: 404, message: 'PRIVATE_TWEET' }, { status: 404 })
+      return Response.json({ error: 'Forbidden.' }, { status: 403 })
+    }))
+
+    await expect(convert()).rejects.toMatchObject({ code: 'private_tweet' })
+    expect(calls).toEqual(['primary.example', 'cdn.syndication.twimg.com', 'primary.example'])
+  })
+
+  test('falls through to Context.dev on syndication HTTP 403 without repeating a full thread read', async () => {
+    vi.stubEnv('CONTEXT_DEV_API_KEY', 'ctxt_test_key')
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const { host, pathname } = new URL(input)
+      calls.push(`${host}${pathname}`)
+      if (host === 'api.context.dev') return Response.json({ success: true, url, markdown: 'Post from Context.dev' })
+      return Response.json({ error: 'Forbidden.' }, { status: 403 })
+    }))
+
+    const result = await convert('full')
+
+    expect(result.source).toBe('contextdev')
+    expect(result.body).toContain('Post from Context.dev')
+    expect(calls).toEqual([
+      'primary.example/2/thread/200',
+      'primary.example/2/status/200',
+      'cdn.syndication.twimg.com/tweet-result',
+      'api.context.dev/v1/web/scrape/markdown',
+    ])
+  })
+
   test.each(['404', 'empty payload'])('recovers the full thread after a thread %s', async (failure) => {
     const fetchMock = vi.fn(async (input: string) => new URL(input).host === 'primary.example'
       ? failure === '404' ? miss() : Response.json({ thread: [] })
