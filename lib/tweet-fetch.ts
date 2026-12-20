@@ -353,7 +353,7 @@ export async function fetchPosts(
     const threadPromise = fetchFxFullThread(id, { signal: deadline.signal, timeoutMs: fxAttemptTimeoutMs })
     let settledReplies: { done: true; value: FxTweet[] | undefined } | undefined
     const repliesPromise = wantReplies
-      ? fetchFxConversationReplies(id, ranking, 10, repliesController.signal, false, true)
+      ? fetchFxConversationReplies(id, ranking, 10, repliesController.signal, { standbyWithin: deadline.remainingMs }, true)
           .then(
             (value) => {
               settledReplies = { done: true, value }

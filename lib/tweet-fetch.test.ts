@@ -78,7 +78,7 @@ describe('fetchPosts provider fallbacks', () => {
       { id: '3', context: 'thread' }, { id: '4', context: 'reply' },
     ])
     expect(Date.now() - started).toBe(1000)
-    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), false, true)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), { standbyWithin: expect.any(Function) }, true)
   })
 
   test('a private thread aborts optional replies and never starts fallbacks', async () => {
@@ -427,7 +427,7 @@ describe('fetchPosts provider fallbacks', () => {
 
     const result = await fetchPosts('alice', '2', 'full')
 
-    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), false, true)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'likes', 10, expect.any(AbortSignal), { standbyWithin: expect.any(Function) }, true)
     expect(result.tweets.map(({ id, context }) => ({ id, context }))).toEqual([
       { id: '1', context: 'parent' }, { id: '2', context: 'post' },
       { id: '3', context: 'thread' }, { id: '4', context: 'reply' },
@@ -462,7 +462,7 @@ describe('fetchPosts provider fallbacks', () => {
     vi.mocked(fetchFxFullThread).mockResolvedValue([{ id: '2', text: 'post' }])
     vi.mocked(fetchFxConversationReplies).mockRejectedValue(new Error('conversation unavailable'))
     const result = await fetchPosts('alice', '2', 'full', 'full', 'recent')
-    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'recency', 10, expect.any(AbortSignal), false, true)
+    expect(fetchFxConversationReplies).toHaveBeenCalledWith('2', 'recency', 10, expect.any(AbortSignal), { standbyWithin: expect.any(Function) }, true)
     expect(result.repliesUnavailable).toBe(true)
     expect(result.tweets).toEqual([{ id: '2', text: 'post', context: 'post' }])
   })
