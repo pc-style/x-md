@@ -47,18 +47,18 @@
     "docs:theme": "bun scripts/prerender-docs-theme.ts"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
-    "@cloudflare/workers-types": "^5.20261214.1",
+    "@changesets/cli": "^3.2.0",
+    "@cloudflare/workers-types": "^5.20261216.1",
     "@posthog/rollup-plugin": "^1.8.1",
     "@types/node": "^26.6.12",
-    "@vercel/build-utils": "15.12.1",
+    "@vercel/build-utils": "15.15.0",
     "@vercel/node": "40.0.0",
     "ajv": "8.20.0",
     "blume": "^2.3.0",
     "path-to-regexp": "6.3.0",
     "shiki": "^4.6.1",
-    "typescript": "~7.0.2",
-    "vite": "^8.4.2",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "dependencies": {
@@ -66,12 +66,12 @@
     "@the-convocation/twitter-scraper": "^0.22.3",
     "@usenotra/geo": "^0.9.1",
     "@vercel/analytics": "^2.0.1",
-    "@vercel/functions": "^4.0.0",
+    "@vercel/functions": "^4.0.4",
     "gsap": "^3.15.1",
-    "posthog-js": "^1.458.7",
-    "posthog-node": "^6.9.0",
+    "posthog-js": "^1.466.2",
+    "posthog-node": "^6.10.3",
     "tailwindcss": "^4.3.5",
-    "takumi-js": "2.17.1",
+    "takumi-js": "2.23.2",
     "zod": "^4.6.7"
   },
   "patchedDependencies": {
